@@ -116,6 +116,17 @@ def ep_number(name, caption=""):
         return int(nums[-1])
     return int(m.group(1))
 
+def number_files(parsed, lo=None, hi=None, start=0):
+    """episode numbers for files in upload order. parsed = numbers read from the names (None = not found).
+    A range header (EP lo to hi) with exactly as many files as the range = numbered in order."""
+    if lo is not None and hi is not None and len(parsed) == hi - lo + 1 and (None in parsed or len(set(parsed)) < len(parsed) or any(not lo <= x <= hi for x in parsed)):
+        return list(range(lo, hi + 1))
+    out, last = [], (lo - 1 if lo else start)
+    for x in parsed:
+        last = x if x is not None else last + 1
+        out.append(last)
+    return out
+
 def ep_info(s):
     """(first, last, count) of the episode files of a story"""
     ns = [b.get("n") for b in s.get("buttons", []) if "f" in b and b.get("n") is not None]
@@ -126,7 +137,9 @@ def cap(s):
     a, b, n = ep_info(s); L = []
     if s.get("platform"): L.append(T("📺 <b>Platform:</b> {p}", p=h(s["platform"])))
     if s.get("lang"): L.append(T("🌐 <b>Language:</b> {l}", l=h(s["lang"])))
-    L.append(T("🎞 <b>Episodes:</b> {a} to {b}  ({n} files)", a=a, b=b, n=n) if n else T("🎞 <b>Episodes:</b> {r}/{t}", r=s["released"], t=s["total"]))
+    L.append(T("📊 <b>Status:</b> {st}", st=sc("✅ Completed" if s["status"] == "completed" else "🔄 Ongoing")))
+    L.append(T("🎞 <b>Episodes:</b> {r}/{t}", r=s["released"], t=s["total"]))
+    if n: L.append(T("📁 <b>Files:</b> EP {a} to EP {b}  ({n})", a=a, b=b, n=n))
     d = s.get("desc") or ""; d = d if len(d) < 600 else d[:600] + "…"
     return f"🎧 <b>{h(s['name'])}</b>\n\n{bq(chr(10).join(L))}" + (f"\n\n{bq('📖 ' + h(d), True)}" if d else "")
 
@@ -183,7 +196,7 @@ async def send_parts(m, s, page=0, all_=False, note=None):
     a, b, n = ep_info(s)
     if not n: return await m.reply(T("📭 No parts are available for this story yet."), parse_mode=ParseMode.HTML)
     return await m.reply(panel("📖 " + s["name"][:50], T("🎞 Episodes: <b>{a}</b> to <b>{b}</b>  ({n} files)", a=a, b=b, n=n), T("Choose 👇")), parse_mode=ParseMode.HTML,
-                         reply_markup=IK([[B(f"📦 Send All ({n})", "ga:" + s["_id"], style="success")], [B("🎯 Select Range", "gr:" + s["_id"], style="primary")]]))
+                         reply_markup=IK([[B(f"📦 Send All ({n})", "ga:" + s["_id"], style="success")], [B("🎯 Select Range", "gr:" + s["_id"], style="primary")], [B("❌ Close", "gz:x", style="danger")]]))
 
 async def _old_send_parts(m, s, page=0, all_=False, note=None):
     uid = m.chat.id; sr.pop(uid, None)
