@@ -1,0 +1,8 @@
+kurigram
+tgcrypto
+motor
+aiohttp
+rapidfuzz
+uvloop
+orjson
+segno
