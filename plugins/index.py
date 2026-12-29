@@ -35,22 +35,41 @@ async def collect(lo, hi):
     return sorted(ids)
 
 async def finish(end_id):
-    new_part = False
     x = await SET.find_one_and_update({"_id": "idx", "v.code": {"$exists": True}}, {"$set": {"v": None}})   # takes the open session (only one caller gets it)
     if not x: return
     v = x["v"]; s = await S.find_one({"_id": v["code"]})
     if not s: return
     files = await collect(v["hid"], end_id)
     if not files: return await tell(panel("⚠️ No Files Found", T("{l}: no files were found between the EP line and <code>done</code>, so no button was created.", l=html.escape(v["label"]))))
-    for b in s["buttons"]:
-        if b["t"].lower() == v["label"].lower() and "f" in b: b["f"] = sorted(set(b["f"]) | set(files)); break
-    else: s["buttons"].append({"t": v["label"], "f": files}); new_part = True
+    lo = hi = None                                                   # "EP 1 to 10" -> 1 and 10 ("EP 7" -> 7 and 7)
     nums = [int(n) for n in re.findall(r"\d+", v["label"])]
-    rel = max(s["released"], max(nums)) if nums and s["status"] != "completed" else s["released"]
-    await S.update_one({"_id": s["_id"]}, {"$set": {"buttons": s["buttons"], "released": rel, "total": max(s["total"], rel), "updated": time.time()}})
+    if nums: lo, hi = nums[0], nums[-1]
+    parsed = []
+    for i in range(0, len(files), 100):                              # read each file's name / caption to find its episode number
+        try: msgs = await K.bot.get_messages(CFG["files"]["db"], files[i:i + 100])
+        except Exception: msgs = []
+        by = {x.id: x for x in msgs if x and not getattr(x, "empty", False)}
+        for fid in files[i:i + 100]:
+            x = by.get(fid); fo = x and (x.document or x.video or x.audio or x.voice or x.animation)
+            name = (getattr(fo, "file_name", None) or getattr(fo, "title", None) or "") if fo else ""
+            parsed.append(K.ep_number(name, (x.caption or "") if x else ""))
+    eps = K.number_files(parsed, lo, hi, max([b.get("n") or 0 for b in s["buttons"]] + [0]))      # unnumbered files continue after the last episode
+    have = {b.get("n"): b for b in s["buttons"]}; new_part = []
+    for n, fid in zip(eps, files):
+        if n in have and "f" in have[n] and fid not in have[n]["f"] and have[n] not in new_part and n not in {x["n"] for x in new_part}: have[n]["f"] = [fid]
+        elif n not in have: have[n] = {"t": f"EP {n}", "n": n, "f": [fid]}; new_part.append(have[n])
+        else: have[n]["f"] = sorted(set(have[n].get("f", [])) | {fid})
+    s["buttons"] = sorted(have.values(), key=lambda b: b.get("n", 0))
+    top = max(eps)
+    rel = max(s["released"], top) if s["status"] != "completed" else s["released"]
+    await S.update_one({"_id": s["_id"]}, {"$set": {"buttons": s["buttons"], "released": rel, "total": max(s["total"], rel, top), "updated": time.time()}})
+    new_part = [x["t"] for x in new_part]
     K.bust(); K.touch(s["_id"])
-    if new_part: K.bg(K.notify_followers(s["_id"], [v["label"]]))          # followers get a DM about the new part
-    await tell(panel("✅ Part Added", f"📖 <b>{html.escape(s['name'])}</b>\n" + T("🔘 {l}\n📁 {n} file(s) indexed", l=html.escape(v["label"]), n=len(files))), s["_id"])
+    if new_part: K.bg(K.notify_followers(s["_id"], [new_part[0] if len(new_part) == 1 else f"{new_part[0]} to {new_part[-1]}"]))    # followers get a DM
+    a, z, cnt = K.ep_info(s); have = {b.get("n") for b in s["buttons"]}; gaps = [n for n in range(a, z + 1) if n not in have][:20]
+    lines = [T("📁 Files added now: <b>{n}</b>", n=len(files)), T("🎞 Total files: <b>{n}</b>", n=cnt), T("▶️ First episode: <b>EP {a}</b>", a=a), T("🏁 Last episode: <b>EP {z}</b>", z=z)]
+    if gaps: lines.append(T("⚠️ Missing numbers: {m}", m=", ".join(map(str, gaps)) + (" …" if len(gaps) == 20 else "")))
+    await tell(panel("✅ " + s["name"][:40], "\n".join(lines)), s["_id"])
 
 @Client.on_message(filters.channel & dbchat & filters.text)
 async def idx_text(c, m):
@@ -58,16 +77,15 @@ async def idx_text(c, m):
     if low in ("done", "/done"): return await finish(m.id)
     if low in ("cancel", "/cancel"):
         await SET.update_one({"_id": "idx"}, {"$set": {"v": None}}, upsert=True); return await tell(T("❌ Index session cancelled."))
-    h = HDR.match(t)
-    if not h: return
+    if "\n" in t or len(t) > 120: return                         # not a story name
+    h = HDR.match(t)                                             # "Story Name"  or  "Story Name EP 1 to 10"
     await finish(m.id)                                           # forgot "done"? the previous part is saved first (files before this line)
-    name, rng = h.group(1).strip(" -–—:|"), re.sub(SEPR, " to ", h.group(2), flags=re.I)
+    name, rng = (h.group(1).strip(" -–—:|"), re.sub(SEPR, " to ", h.group(2), flags=re.I)) if h else (t.strip(" -–—:|"), "")
     code = next((k for k, v in (await K.names()).items() if v.casefold() == name.casefold()), None)
     if not code:
         r = await K.find(name, 1, 85); code = r[0][2] if r else None
     if not code: return await tell(panel("❌ Story Not Found", T("No story named <b>{n}</b> exists.", n=html.escape(name)), T("Add it in the bot first (Add Story → ⏭ Skip).")))
-    await SET.update_one({"_id": "idx"}, {"$set": {"v": {"code": code, "label": "EP " + rng, "hid": m.id}}}, upsert=True)
-    await tell(panel("📥 Index Started", f"📖 <b>{html.escape(name)}</b>\n" + T("🔘 EP {r}", r=rng), T("Send the files now (together or one by one), then write <code>done</code>.")))
+    await SET.update_one({"_id": "idx"}, {"$set": {"v": {"code": code, "label": ("EP " + rng) if rng else "", "hid": m.id}}}, upsert=True)       # silent: nothing is shown until you write done
 
 @Client.on_message(filters.channel & dbchat & MEDIA)
 async def idx_media(c, m):

@@ -41,7 +41,8 @@ async def go(uid, step):
     elif step == "more": await ask(uid, T("✅ Button saved.") + HINT, IK([[B("➕ Add more button", "more"), B("✅ Done", "done")]]))
     elif step == "files":
         s["d"]["_f"] = []
-        await ask(uid, Q[step], ReplyKeyboardMarkup([["✅ Done", "❌ Cancel"]], resize_keyboard=True), html=True)
+        extra = "" if s.get("code") else "\n\n" + T("⏭ <b>Skip</b> = add the files later from the DB channel: write <code>Story Name EP 1 to 10</code> there, send the files, then write <code>done</code>.")
+        await ask(uid, Q[step] + extra, ReplyKeyboardMarkup([["✅ Done", "⏭ Skip"], ["❌ Cancel"]] if not s.get("code") else [["✅ Done", "❌ Cancel"]], resize_keyboard=True), html=True)
     elif step == "bname":
         skip = IK([[B("⏭ Skip - I will add files from the index channel", "skipb")]]) if not s.get("code") else None
         await ask(uid, Q[step] + HINT, skip)
@@ -75,10 +76,12 @@ async def flow_text(c, m):
         if old:                                                  # same name = update: new files are added to the saved story
             s["code"] = old["_id"]; d["name"] = old["name"]; nx = "files"
             await m.reply(T("♻️ <b>{n}</b> already exists. The new files will be added to it.", n=html.escape(old["name"])))
-        else: d["name"] = t; nx = "photo"
+        else: d["name"] = t; nx = "total"
     elif step == "files":
         if t == "❌ Cancel":
             st.pop(uid); return await m.reply(T("❌ Cancelled."), reply_markup=ReplyKeyboardRemove())
+        if t == "⏭ Skip" and not s.get("code"):                     # no files now: the story is saved, files come from the DB channel
+            await m.reply(T("⏭ Skipped."), reply_markup=ReplyKeyboardRemove()); return await finish(uid)
         if t != "✅ Done": return await m.reply(T("Send the files, then tap ✅ Done."))
         for _ in range(240):                       # wait (max 2 min) for files still being saved
             if not s.get("pend"): break
@@ -164,11 +167,14 @@ async def finish_files(uid):
     a, b2, cnt = min(x.get("n", 0) for x in btns), max(x.get("n", 0) for x in btns), len(btns)
     fresh = sorted(nums)
     if old:
-        await S.update_one({"_id": code}, {"$set": {"buttons": btns, "released": b2, "total": max(old.get("total", 0), b2), "updated": time.time()}})
+        done = old["status"] == "completed"
+        await S.update_one({"_id": code}, {"$set": {"buttons": btns, "released": old["released"] if done else max(old["released"], b2), "total": max(old.get("total", 0), b2), "updated": time.time()}})
     else:
         code = rid()
-        await S.insert_one({"_id": code, "name": d["name"], "photo": d["photo"], "platform": "", "lang": "", "desc": "", "status": "ongoing", "buttons": btns,
-                            "total": b2, "released": b2, "views": 0, "created": time.time(), "updated": time.time()})
+        stt = d.get("status", "ongoing"); tot = max(d.get("total", 0), b2)
+        await S.insert_one({"_id": code, "name": d["name"], "photo": d["photo"], "platform": d.get("platform", ""), "lang": d.get("lang", ""), "desc": d.get("desc", ""),
+                            "status": stt, "buttons": btns, "total": tot, "released": tot if stt == "completed" else max(d.get("released", 0), b2),
+                            "views": 0, "created": time.time(), "updated": time.time()})
         await log(f"#new_story\n📖 {d['name']} ({cnt} files)")
     missing = [n for n in range(a, b2 + 1) if n not in {b.get("n") for b in btns}][:20]
     lines = [T("🎞 Total files: <b>{c}</b>", c=cnt), T("▶️ First episode: <b>EP {a}</b>", a=a), T("🏁 Last episode: <b>EP {b}</b>", b=b2), T("🆕 Added now: <b>{n}</b>", n=len(new))]
@@ -222,7 +228,7 @@ async def cb(c, q):
     if d == "adm2": return await m.edit_text("⚙️ Admin Panel", reply_markup=ADM)
     if d == "adm": return await m.reply(panel("⚙️ Admin Panel", T("Manage stories, verification, files and auto-delete.")), reply_markup=ADM)
     if d == "add":
-        st[uid] = {"d": {"buttons": []}}; return await go(uid, "name")
+        st[uid] = {"d": {"buttons": []}}; return await go(uid, "platform")
     if d.startswith("mng"):                                      # "mng" or "mng:<page>" (20 stories per page, no 50-story limit)
         pg = int(d.split(":")[1]) if ":" in d else 0; n = await S.count_documents(SF)
         if not n: return await m.edit_text(T("No stories yet."), reply_markup=IK([[B("⬅️ Back", "adm2")]]))

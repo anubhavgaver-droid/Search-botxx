@@ -26,14 +26,23 @@ async def range_menu(target, code, page=0, edit=False):
     nav = ([B("◀️ Prev", f"gr:{code}:{page - 1}")] if page else []) + ([B("Next ▶️", f"gr:{code}:{page + 1}")] if page + 1 < pages else [])
     if nav: rows.append(nav)
     rows.append([B("✍️ Type My Range", "gc:" + code, style="primary")]); rows.append([B("📦 Send All", "ga:" + code, style="success")])
+    rows.append([B("⬅️ Back", "gb:" + code), B("❌ Close", "gz:x", style="danger")])
     txt = panel("🎯 " + s["name"][:40], T("🎞 Episodes available: <b>{a}</b> to <b>{b}</b>  ({n} files)", a=a, b=b, n=n), T("Pick a range 👇"))
     return await (target.edit_text(txt, reply_markup=IK(rows)) if edit else target.reply(txt, reply_markup=IK(rows)))
 
-@Client.on_callback_query(filters.regex(r"^(ga|gr|gx|gc):"))
+@Client.on_callback_query(filters.regex(r"^(ga|gr|gx|gc|gb|gz):"))
 async def cb(c, q):
     uid, p = q.from_user.id, q.data.split(":"); act, code = p[0], p[1]
+    if act == "gz":                                          # Close: remove the menu
+        await q.answer()
+        try: return await q.message.delete()
+        except Exception: return
     s = await _story(code)
     if not s: return await q.answer(T("Story not found"), show_alert=True)
+    if act == "gb":                                          # Back: Send All / Select Range
+        a, b, n = ep_info(s); await q.answer()
+        return await q.message.edit_text(panel("📖 " + s["name"][:50], T("🎞 Episodes: <b>{a}</b> to <b>{b}</b>  ({n} files)", a=a, b=b, n=n), T("Choose 👇")),
+                                         reply_markup=IK([[B(f"📦 Send All ({n})", "ga:" + code, style="success")], [B("🎯 Select Range", "gr:" + code, style="primary")], [B("❌ Close", "gz:x", style="danger")]]))
     if act == "ga": await q.answer(); return await request(uid, code, FULL)
     if act == "gr":
         await q.answer(); return await range_menu(q.message, code, int(p[2]) if len(p) > 2 else 0, edit=True)
