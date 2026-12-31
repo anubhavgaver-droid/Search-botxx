@@ -3,7 +3,7 @@
  - user : "Buy Story" -> QR for the exact amount -> payment mail is read from Gmail -> story unlocked forever
           (no verification, forwarding / saving allowed, no auto-delete, new episodes included)
 """
-import asyncio, datetime, email, html, imaplib, io, logging, random, re, time, urllib.parse
+import asyncio, calendar, datetime, email, email.utils, html, imaplib, io, logging, random, re, time, urllib.parse
 from email.header import decode_header, make_header
 from pyrogram import Client, filters
 from pyrogram.enums import ParseMode
@@ -19,11 +19,12 @@ H = ParseMode.HTML
 BUY, ORD, MAILS = db.buys, db.orders, db.mails           # buyers, orders, mails already read
 SP = lambda: CFG["spay"]
 IM = lambda: CFG["spay"]["imap"]
-SP_STEPS = {"spprice", "spall", "spupi", "spname", "spmail", "sppw", "spsender", "spexp"}
+SP_STEPS = {"spprice", "spall", "spupi", "spname", "spmail", "sppw", "spsender", "spexp", "spfree", "spftl", "spsfree"}
 money = lambda x: f"{float(x):g}"
 SSF = {"_id": {"$type": "string"}, "name": {"$exists": True}}
 SPW = {}                      # uid -> order waiting for a screenshot (manual mode)
-LATE = 10800                  # a payment that arrives up to 3 hours late is still accepted
+LATE = 10800                  # an order's amount is not reused for 3 hours
+SLACK = 60                    # seconds: mail delivery delay allowed after the check window
 
 # =====================================================================================================
 #  Gmail (IMAP) reader
@@ -70,8 +71,16 @@ def _imap(known, test=False):
             typ, h = M.fetch(n, "(BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])")
             mid = (h[0][1].decode(errors="ignore").split(":", 1)[-1].strip() if h and h[0] else "") or f"n{n.decode()}"
             if mid in known: continue
-            typ, d = M.fetch(n, "(BODY.PEEK[])")
-            out.append((mid, _text(email.message_from_bytes(d[0][1]))))
+            typ, d = M.fetch(n, "(INTERNALDATE BODY.PEEK[])")
+            msg = email.message_from_bytes(d[0][1]); ts = 0.0
+            try:
+                raw = d[0][0].decode(errors="ignore"); m_ = re.search(r'INTERNALDATE "([^"]+)"', raw)
+                if m_: ts = email.utils.mktime_tz(email.utils.parsedate_tz(m_.group(1)))               # when Gmail received the mail
+            except Exception: pass
+            if not ts:
+                try: ts = email.utils.parsedate_to_datetime(msg["Date"]).timestamp()
+                except Exception: ts = time.time()
+            out.append((mid, _text(msg), ts))
         return out
     finally:
         try: M.logout()
@@ -84,16 +93,18 @@ async def poll_once(force=False):
     if time.time() - _last["t"] < (6 if force else 20): return
     async with _lock:
         _last["t"] = time.time()
-        pend = await ORD.count_documents({"status": {"$in": ["pending", "expired"]}, "at": {"$gt": time.time() - LATE}})
+        win = IM()["expire_m"] * 60 + SLACK
+        pend = await ORD.count_documents({"status": {"$in": ["pending", "expired"]}, "at": {"$gt": time.time() - win - 600}})
         if not pend: return
         known = {x["_id"] async for x in MAILS.find({"at": {"$gt": time.time() - 2 * 86400}}, {"_id": 1})}
         try: mails = await asyncio.to_thread(_imap, known)
         except Exception as e:
             logging.warning("gmail poll: %s", e); return
-        for mid, text in mails:
+        for mid, text, ts in mails:
             await MAILS.update_one({"_id": mid}, {"$set": {"at": time.time()}}, upsert=True)
             for a in amounts(text):
-                o = await ORD.find_one({"amt": a, "at": {"$gt": time.time() - LATE}, "status": {"$in": ["pending", "expired"]}}, sort=[("at", 1)])
+                # the mail must have arrived AFTER the order was made, and inside its check window (nothing from before the order counts)
+                o = await ORD.find_one({"amt": a, "at": {"$lte": ts, "$gte": ts - win}, "status": {"$in": ["pending", "expired"]}}, sort=[("at", 1)])
                 if o: await approve(o["_id"], "auto (Gmail)"); break
 
 async def payment_watcher():
@@ -163,7 +174,7 @@ async def start_buy(uid, arg):
     if cfg["upi"]: body += T("\n🏦 <b>UPI ID:</b> ") + f"<code>{html.escape(cfg['upi'])}</code>"
     foot = (T("1️⃣ Scan the QR or pay with any UPI app.\n2️⃣ Pay the <b>exact amount</b> shown.\n3️⃣ Tap <b>I Have Paid</b>. It is verified automatically in a minute.") if auto
             else T("1️⃣ Scan the QR and pay the exact amount.\n2️⃣ Tap <b>Send Screenshot</b>.\n3️⃣ The story unlocks after the admin approves."))
-    foot += T("\n⏳ Valid for {m} minutes.", m=cfg["imap"]["expire_m"])
+    foot += T("\n⏳ Pay within {m} minutes.", m=cfg["imap"]["expire_m"])
     txt = panel("💳 Buy Story", body, foot)
     if o.get("mid"): K.bg(K.tg("deleteMessage", chat_id=uid, message_id=o["mid"]))
     png = qr_png(link) if cfg["upi"] else None
@@ -237,24 +248,26 @@ async def totals(code=None):
 
 async def story_screen(code):
     s = await S.find_one({"_id": code}); p = s.get("pay") or {}; n, t = await totals(code)
-    body = T("💰 Payment: <b>{o}</b>\n💵 Price: <b>{p}</b>\n👥 Buyers: <b>{n}</b>   (₹{t})", o=sc("ON" if p.get("on") else "OFF"), p=("₹" + money(p["price"])) if p.get("price") else sc("not set"), n=n, t=money(t))
-    rows = [[B("💰 Payment - " + ("✅" if p.get("on") else "❌"), "sp:t:" + code)], [B("✏️ Set Price", "sp:p:" + code)], BACKB("m:" + code, "⬅️ Story Menu")]
+    body = T("💰 Payment: <b>{o}</b>\n💵 Price: <b>{p}</b>\n👥 Buyers: <b>{n}</b>   (₹{t})", o=sc("ON" if p.get("on") else "OFF"), p=("₹" + money(p["price"])) if p.get("price") else sc("not set"), n=n, t=money(t)) + "\n" + T("🎁 Free episodes (paid mode): <b>{f}</b>", f=(p["free"] if p.get("free") is not None else T("{d} (default)", d=SP().get("free_n", 2))))
+    rows = [[B("💰 Payment - " + ("✅" if p.get("on") else "❌"), "sp:t:" + code)], [B("✏️ Set Price", "sp:p:" + code), B("🎁 Free Episodes", "sp:f:" + code)], BACKB("m:" + code, "⬅️ Story Menu")]
     return panel("💰 " + s["name"][:40], body, T("One-time payment. The buyer gets this story forever, new episodes included.")), IK(rows)
 
 def main_kb():
     return IK([[B("💰 Story Payments - " + ("✅" if SP()["on"] else "❌"), "sp:tg")],
+               [B("🎁 Paid Mode - " + ("✅" if SP().get("paid_mode") else "❌"), "sp:pm")],
+               [B(f"🎁 Free Episodes: {SP().get('free_n', 2)}", "sp:fn"), B(f"⏱ Free Delete: {SP().get('free_ttl_s', 300) // 60} min", "sp:ft")],
                [B("🏦 UPI Details", "sp:upi"), B("📧 Gmail Auto-Verify", "sp:gm")],
                [B("🔄 Price: All Ongoing", "sp:all:o"), B("✅ Price: All Completed", "sp:all:c")],
                [B("🚫 Turn OFF For All Stories", "sp:alloff"), B("📊 Sales", "sp:sales")], BACKB("adm2")])
 
 def gm_screen():
     i = IM(); pw = "••••" + i["pw"][-2:] if i["pw"] else "not set"
-    body = T("📧 Auto-verify: <b>{o}</b>\n✉️ Gmail: <b>{e}</b>\n🔑 App password: <b>{p}</b>\n📨 Alert sender: <b>{s}</b>\n🔢 Unique paise: <b>{u}</b>\n⏳ Order valid: <b>{m} min</b>",
+    body = T("📧 Auto-verify: <b>{o}</b>\n✉️ Gmail: <b>{e}</b>\n🔑 App password: <b>{p}</b>\n📨 Alert sender: <b>{s}</b>\n🔢 Unique paise: <b>{u}</b>\n⏱ Check window: <b>{m} min</b>",
              o=sc("ON" if i["on"] else "OFF"), e=html.escape(i["email"] or "not set"), p=pw, s=html.escape(i["sender"] or "any"), u=sc("ON" if i["unique"] else "OFF"), m=i["expire_m"])
     foot = T("The bot reads your bank / UPI credit alert mails and unlocks the story by itself. Use a Gmail <b>App Password</b> (2-step verification must be ON).")
     rows = [[B("📧 Auto-Verify - " + ("✅" if i["on"] else "❌"), "sp:gt")],
             [B("✉️ Gmail ID", "sp:ge"), B("🔑 App Password", "sp:gp")],
-            [B("📨 Alert Sender", "sp:gs"), B("⏳ Order Time", "sp:gx")],
+            [B("📨 Alert Sender", "sp:gs"), B("⏱ Check Window", "sp:gx")],
             [B("🔢 Unique Paise - " + ("✅" if i["unique"] else "❌"), "sp:gu"), B("🧪 Test Gmail", "sp:gtest")], BACKB("sp:menu")]
     return panel("📧 Gmail Auto-Verify", body, foot), IK(rows)
 
@@ -264,11 +277,16 @@ async def admin_cb(c, q):
     if uid != C.OWNER_ID: return await q.answer(T("Admin only"), show_alert=True)
     edit = lambda txt, kb: m.edit_text(txt, reply_markup=kb); sv = lambda: K.save_cfg("spay"); cfg = SP()
     async def home():
-        body = T("💰 Story payments: <b>{s}</b>\n🏦 UPI: <b>{u}</b>\n📧 Gmail auto-verify: <b>{g}</b>", s=sc("ON" if cfg["on"] else "OFF"), u=html.escape(cfg["upi"] or "not set"),
-                 g=sc("ON" if IM()["on"] and IM()["email"] and IM()["pw"] else "OFF"))
+        body = T("💰 Story payments: <b>{s}</b>\n🏦 UPI: <b>{u}</b>\n📧 Gmail auto-verify: <b>{g}</b>\n🎁 Paid mode: <b>{m}</b>", s=sc("ON" if cfg["on"] else "OFF"), u=html.escape(cfg["upi"] or "not set"),
+                 g=sc("ON" if IM()["on"] and IM()["email"] and IM()["pw"] else "OFF"),
+                 m=sc(("ON" if K.paid_mode() else ("waiting: verification is ON" if cfg.get("paid_mode") else "OFF"))))
         return await edit(panel("💰 Story Payments", body, T("Each story has its own price. Open a story → 💰 Payment.")), main_kb())
     if d == "sp:menu": return await home()
     if d == "sp:tg": cfg["on"] = not cfg["on"]; await sv(); return await home()
+    if p[1] == "pm": cfg["paid_mode"] = not cfg.get("paid_mode"); await sv(); return await home()
+    if p[1] == "fn": await q.answer(); return await prompt(uid, "spfree", T("🎁 Send how many episodes of each paid story a user gets free (0 to 20)."))
+    if p[1] == "ft": await q.answer(); return await prompt(uid, "spftl", T("⏱ Send after how many minutes the free episodes are deleted (1 to 120)."))
+    if p[1] == "f": await q.answer(); return await prompt(uid, "spsfree", T("🎁 Send the number of free episodes for THIS story, or <code>default</code> to use the common number."), code=p[2])
     if p[1] in ("t", "p", "m"):                       # one story
         code = p[2]
         if p[1] == "t":
@@ -287,7 +305,7 @@ async def admin_cb(c, q):
     if p[1] == "ge": await q.answer(); return await prompt(uid, "spmail", T("✉️ Send the Gmail address that receives your payment alerts."))
     if p[1] == "gp": await q.answer(); return await prompt(uid, "sppw", T("🔑 Send the 16-letter Gmail <b>App Password</b>. (Google Account → Security → 2-Step Verification → App passwords)"))
     if p[1] == "gs": await q.answer(); return await prompt(uid, "spsender", T("📨 Send the sender of the credit alert mail (an email address or part of it), or <code>any</code>."))
-    if p[1] == "gx": await q.answer(); return await prompt(uid, "spexp", T("⏳ Send how many minutes a payment screen stays valid (5 to 60)."))
+    if p[1] == "gx": await q.answer(); return await prompt(uid, "spexp", T("⏱ Send how many minutes after an order the bot should look for the payment mail (5 to 60). Mails from before the order are never used."))
     if p[1] == "gtest":
         if not (IM()["email"] and IM()["pw"]): return await q.answer(T("Set the Gmail ID and App Password first."), show_alert=True)
         await q.answer(T("Testing…"))
@@ -311,12 +329,23 @@ async def sp_input(m, s):
         except Exception: st[uid] = s; return await m.reply(T("❌ Send a number, for example <code>49</code>."))
         if step == "spprice":
             if price <= 0: return await m.reply(T("❌ The price must be above 0."))
-            await S.update_one({"_id": s["code"]}, {"$set": {"pay": {"on": True, "price": price}}})
+            await S.update_one({"_id": s["code"]}, {"$set": {"pay.on": True, "pay.price": price}})
             return await m.reply(T("✅ Price set to ₹{p} and payment turned ON.", p=money(price)), reply_markup=IK([[B("💰 Payment", "sp:m:" + s["code"])]]))
         flt = {**SSF, "status": "completed"} if s["kind"] == "c" else {**SSF, "status": {"$ne": "completed"}}
-        r = await S.update_many(flt, {"$set": {"pay": {"on": price > 0, "price": price}}} if price > 0 else {"$set": {"pay.on": False}})
+        r = await S.update_many(flt, {"$set": {"pay.on": True, "pay.price": price}} if price > 0 else {"$set": {"pay.on": False}})
         return await m.reply(T("✅ Done for {n} stories.", n=r.matched_count), reply_markup=IK([BACKB("sp:menu")]))
     back = IK([BACKB("sp:menu")])
+    if step == "spfree":
+        if not t.isdigit() or int(t) > 20: st[uid] = s; return await m.reply(T("❌ Send a number from 0 to 20."))
+        cfg["free_n"] = int(t); await sv(); return await m.reply(T("✅ Saved."), reply_markup=back)
+    if step == "spftl":
+        if not t.isdigit() or not 1 <= int(t) <= 120: st[uid] = s; return await m.reply(T("❌ Send a number from 1 to 120."))
+        cfg["free_ttl_s"] = int(t) * 60; await sv(); return await m.reply(T("✅ Saved."), reply_markup=back)
+    if step == "spsfree":
+        if t.lower() == "default": await S.update_one({"_id": s["code"]}, {"$unset": {"pay.free": ""}})
+        elif t.isdigit() and int(t) <= 20: await S.update_one({"_id": s["code"]}, {"$set": {"pay.free": int(t)}})
+        else: st[uid] = s; return await m.reply(T("❌ Send a number from 0 to 20, or <code>default</code>."))
+        return await m.reply(T("✅ Saved."), reply_markup=IK([[B("💰 Payment", "sp:m:" + s["code"])]]))
     if step == "spupi":
         if "@" not in t or " " in t or len(t) > 60: st[uid] = s; return await m.reply(T("❌ Send a valid UPI ID, for example <code>name@bank</code>"))
         cfg["upi"] = t; await sv(); return await m.reply(T("✅ UPI ID saved."), reply_markup=back)

@@ -45,28 +45,23 @@ async def finish(end_id):
     nums = [int(n) for n in re.findall(r"\d+", v["label"])]
     if nums: lo, hi = nums[0], nums[-1]
     parsed = []
-    for i in range(0, len(files), 100):                              # read each file's name / caption to find its episode number
+    for i in range(0, len(files), 100):                              # read each file's name / caption to find its episode number(s)
         try: msgs = await K.bot.get_messages(CFG["files"]["db"], files[i:i + 100])
         except Exception: msgs = []
         by = {x.id: x for x in msgs if x and not getattr(x, "empty", False)}
         for fid in files[i:i + 100]:
             x = by.get(fid); fo = x and (x.document or x.video or x.audio or x.voice or x.animation)
             name = (getattr(fo, "file_name", None) or getattr(fo, "title", None) or "") if fo else ""
-            parsed.append(K.ep_number(name, (x.caption or "") if x else ""))
-    eps = K.number_files(parsed, lo, hi, max([b.get("n") or 0 for b in s["buttons"]] + [0]))      # unnumbered files continue after the last episode
-    have = {b.get("n"): b for b in s["buttons"]}; new_part = []
-    for n, fid in zip(eps, files):
-        if n in have and "f" in have[n] and fid not in have[n]["f"] and have[n] not in new_part and n not in {x["n"] for x in new_part}: have[n]["f"] = [fid]
-        elif n not in have: have[n] = {"t": f"EP {n}", "n": n, "f": [fid]}; new_part.append(have[n])
-        else: have[n]["f"] = sorted(set(have[n].get("f", [])) | {fid})
-    s["buttons"] = sorted(have.values(), key=lambda b: b.get("n", 0))
-    top = max(eps)
+            parsed.append(K.ep_span(name, (x.caption or "") if x else ""))
+    start = max([(b.get("e") or b.get("n") or 0) for b in s["buttons"]] + [0])
+    spans = K.number_files(parsed, lo, hi, start)                    # unnumbered files continue after the last episode
+    s["buttons"], replaced, new_part = K.merge_eps(s["buttons"], [(a, z, fid) for (a, z), fid in zip(spans, files)])
+    top = max(z for a, z in spans)
     rel = max(s["released"], top) if s["status"] != "completed" else s["released"]
     await S.update_one({"_id": s["_id"]}, {"$set": {"buttons": s["buttons"], "released": rel, "total": max(s["total"], rel, top), "updated": time.time()}})
-    new_part = [x["t"] for x in new_part]
     K.bust(); K.touch(s["_id"])
-    if new_part: K.bg(K.notify_followers(s["_id"], [new_part[0] if len(new_part) == 1 else f"{new_part[0]} to {new_part[-1]}"]))    # followers get a DM
-    a, z, cnt = K.ep_info(s); have = {b.get("n") for b in s["buttons"]}; gaps = [n for n in range(a, z + 1) if n not in have][:20]
+    if new_part: K.bg(K.notify_followers(s["_id"], [new_part[0] if len(new_part) == 1 else f"{new_part[0]} … {new_part[-1]}"]))    # followers get a DM
+    a, z, cnt = K.ep_info(s); gaps = K.ep_gaps(s["buttons"])
     lines = [T("📁 Files added now: <b>{n}</b>", n=len(files)), T("🎞 Total files: <b>{n}</b>", n=cnt), T("▶️ First episode: <b>EP {a}</b>", a=a), T("🏁 Last episode: <b>EP {z}</b>", z=z)]
     if gaps: lines.append(T("⚠️ Missing numbers: {m}", m=", ".join(map(str, gaps)) + (" …" if len(gaps) == 20 else "")))
     await tell(panel("✅ " + s["name"][:40], "\n".join(lines)), s["_id"])

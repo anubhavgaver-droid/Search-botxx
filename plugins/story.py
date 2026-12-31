@@ -139,7 +139,8 @@ async def flow_media(c, m):
             if s["step"] == "files":                 # episode number from the file name / caption
                 fo = m.document or m.video or m.audio or m.voice or m.animation
                 fname = (getattr(fo, "file_name", None) or getattr(fo, "title", None) or "") if fo else ""
-                files.append({"m": r["result"]["message_id"], "n": K.ep_number(fname, m.caption or ""), "fn": fname})
+                sp = K.ep_span(fname, m.caption or "")
+                files.append({"m": r["result"]["message_id"], "n": sp[0] if sp else None, "e": sp[1] if sp else None, "fn": fname})
             else: files.append(r["result"]["message_id"])
             txt = T("📎 {n} file(s) saved. Send more or tap ✅ Done.", n=len(files))
             if s.get("cm"):
@@ -154,18 +155,12 @@ async def finish_files(uid):
     s = st.pop(uid); d = s["d"]; new = d["_f"]
     try: await s["msg"].delete()
     except Exception: pass
-    unknown = [x for x in new if x["n"] is None]
     code = s.get("code"); old = await S.find_one({"_id": code}) if code else None
-    keep = [b for b in (old["buttons"] if old else [])]
-    top = max([b.get("n") or 0 for b in keep] + [x["n"] or 0 for x in new])
-    for x in new:                                                 # no number found: continue after the last one
-        if x["n"] is None: top += 1; x["n"] = top
-    nums = {x["n"] for x in new}; replaced = [b for b in keep if b.get("n") in nums]
-    keep = [b for b in keep if b.get("n") not in nums]
-    btns = keep + [{"t": f"EP {x['n']}", "n": x["n"], "f": [x["m"]]} for x in new]
-    btns.sort(key=lambda b: b.get("n", 0))
-    a, b2, cnt = min(x.get("n", 0) for x in btns), max(x.get("n", 0) for x in btns), len(btns)
-    fresh = sorted(nums)
+    unknown = sum(1 for x in new if x["n"] is None)
+    start = max([(b.get("e") or b.get("n") or 0) for b in (old["buttons"] if old else [])] + [0])
+    spans = K.number_files([(x["n"], x["e"]) if x["n"] is not None else None for x in new], None, None, start)     # no number in a name: continues after the last episode
+    btns, replaced, fresh = K.merge_eps(old["buttons"] if old else [], [(a, z, x["m"]) for (a, z), x in zip(spans, new)])
+    a, b2, cnt = K.ep_info({"buttons": btns})
     if old:
         done = old["status"] == "completed"
         await S.update_one({"_id": code}, {"$set": {"buttons": btns, "released": old["released"] if done else max(old["released"], b2), "total": max(old.get("total", 0), b2), "updated": time.time()}})
@@ -176,15 +171,16 @@ async def finish_files(uid):
                             "status": stt, "buttons": btns, "total": tot, "released": tot if stt == "completed" else max(d.get("released", 0), b2),
                             "views": 0, "created": time.time(), "updated": time.time()})
         await log(f"#new_story\n📖 {d['name']} ({cnt} files)")
-    missing = [n for n in range(a, b2 + 1) if n not in {b.get("n") for b in btns}][:20]
+    missing = K.ep_gaps(btns)
     lines = [T("🎞 Total files: <b>{c}</b>", c=cnt), T("▶️ First episode: <b>EP {a}</b>", a=a), T("🏁 Last episode: <b>EP {b}</b>", b=b2), T("🆕 Added now: <b>{n}</b>", n=len(new))]
-    if replaced: lines.append(T("♻️ Replaced (same number): <b>{n}</b>", n=len(replaced)))
-    if unknown: lines.append(T("⚠️ No number in the name for <b>{n}</b> file(s): numbered in order after the last episode.", n=len(unknown)))
+    if replaced: lines.append(T("♻️ Replaced (same episodes): <b>{n}</b>", n=replaced))
+    if unknown: lines.append(T("⚠️ No number in the name for <b>{n}</b> file(s): numbered in order after the last episode.", n=unknown))
     if missing: lines.append(T("⚠️ Missing numbers: {m}", m=", ".join(map(str, missing)) + (" …" if len(missing) == 20 else "")))
     K.touch(code); bust()
     await K.bot.send_message(uid, panel("✅ " + (T("Story Updated") if old else T("Story Saved")), "\n".join(lines)), parse_mode=ParseMode.HTML, reply_markup=IK([[B("⬅️ Story Menu", "m:" + code)]]))
-    if old: K.bg(K.notify_followers(code, [f"EP {fresh[0]}" if len(fresh) == 1 else f"EP {fresh[0]} to {fresh[-1]}"]))
+    if old and fresh: K.bg(K.notify_followers(code, [fresh[0] if len(fresh) == 1 else f"{fresh[0]} … {fresh[-1]}"]))
     await open_picker(uid, code, "update" if old else "new")
+
 
 async def finish(uid):
     s = st.pop(uid); d = s["d"]

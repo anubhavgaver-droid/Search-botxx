@@ -46,6 +46,7 @@ async def need_stage(uid, kind="verify"):
 
 FULL = -1          # idx value that means "all parts"
 RUNNING = set()    # users whose full-episodes send is in progress
+STOP = set()       # users who tapped "Stop Delivery"
 
 async def request(uid, code, idx, rng=None):
     """idx = FULL means many files: all of them, or only the episodes rng = (from, to)"""
@@ -57,6 +58,8 @@ async def request(uid, code, idx, rng=None):
         return await deliver_all(uid, code, rng)
     if not s or idx >= len(s["buttons"]): return await K.bot.send_message(uid, T("❌ File not found."), parse_mode=H)
     if "f" in s["buttons"][idx]:
+        b = s["buttons"][idx]
+        if K.paid_mode() and K.story_price(s): return await deliver_all(uid, code, (b.get("n", idx + 1), b.get("e") or b.get("n", idx + 1)))       # priced story: free quota / purchase check
         kind = kind_of(s); stage = 0 if await K.bought(uid, code) else await need_stage(uid, kind)     # a bought story needs no verification
         if stage: return await ask_verify(uid, code, idx, stage=stage, kind=kind)
     await deliver(uid, code, idx)
@@ -131,7 +134,7 @@ async def on_verify(uid, tok, sk):
     await send(uid, txt, reply_markup=kb)
 
 # ---------------- delivery ----------------
-async def deliver(uid, code, idx, batch=None):
+async def deliver(uid, code, idx, batch=None, free=False):
     """batch = a list: used by "full episodes" - the sent message ids go into it and no per-part notice is sent"""
     if batch is None: K.PENDING.pop(uid, None)
     s = await S.find_one({"_id": code}); b = s["buttons"][idx]; f = CFG["files"]
@@ -143,6 +146,7 @@ async def deliver(uid, code, idx, batch=None):
     if await K.bought(uid, code): prem_fwd = prem_keep = True                      # a bought story: forwarding allowed, files stay
     protect = f["protect"] and not prem_fwd
     ttl = 0 if prem_keep else f["ttl_s"]
+    if free: protect, ttl = True, CFG["spay"].get("free_ttl_s", 300)          # a free episode: protected and deleted after a few minutes
     play, tok = {}, None                                    # premium streaming: file message id -> position in the player playlist
     if await K.perk(uid, "stream"):
         playable = [mid for mid in b["f"] if await ST.media_info(mid)]
@@ -173,39 +177,75 @@ async def deliver(uid, code, idx, batch=None):
             await K.schedule_regen(uid, code, idx, ttl + 5)     # after deletion: "Regenerate" button
     await K.log(f"#file_open\n👤 {uid}\n📖 {s['name']} — {b['t']}\n📁 {len(ids)} file(s)")
 
+async def free_quota(uid, s, parts):
+    """paid mode: (episodes this user may still take free, how many are blocked). Episodes taken before can be taken again."""
+    limit, key = K.free_limit(s), f"{uid}:{s['_id']}"
+    got = set((await K.FREEG.find_one({"_id": key}) or {}).get("got", [])); ok, blocked = [], 0
+    for i in parts:
+        bt = s["buttons"][i]; k = f"{bt.get('n', i + 1)}-{bt.get('e') or bt.get('n', i + 1)}"
+        if k in got: ok.append(i)
+        elif len(got) < limit: got.add(k); ok.append(i)
+        else: blocked += 1
+    await K.FREEG.update_one({"_id": key}, {"$set": {"got": sorted(got), "uid": uid, "code": s["_id"]}}, upsert=True)
+    return ok, blocked
+
 async def deliver_all(uid, code, rng=None):
-    """every part of the story, first to latest, each part under its own heading"""
+    """the episodes of a story (all, or the range rng), in order. Paid mode: only the free quota, then the buy button"""
     K.PENDING.pop(uid, None)
     if uid in RUNNING: return await K.bot.send_message(uid, T("⏳ Your episodes are already being sent. Please wait."), parse_mode=H)
     s = await S.find_one({"_id": code}); f = CFG["files"]
-    parts = [i for i, b in enumerate(s["buttons"]) if "f" in b and (rng is None or rng[0] <= b.get("n", i + 1) <= rng[1])] if s else []
+    parts = [i for i, b in enumerate(s["buttons"]) if "f" in b and (rng is None or (b.get("n", i + 1) <= rng[1] and (b.get("e") or b.get("n", i + 1)) >= rng[0]))] if s else []
     if not parts: return await K.bot.send_message(uid, T("📭 No episodes found in this range."), parse_mode=H)
     if not f["db"]: return await K.bot.send_message(uid, T("❌ The DB channel is not set. Please contact the admin."), parse_mode=H)
-    RUNNING.add(uid)
+    price = K.story_price(s); gated = blocked = 0
+    if price and K.paid_mode() and not await K.bought(uid, code) and not await K.perk(uid, "skipver"):
+        gated = 1; parts, blocked = await free_quota(uid, s, parts)
+    async def buy_prompt():
+        used = K.free_limit(s)
+        body = (T("🎁 You have used your <b>{n}</b> free episode(s) of this story.", n=used) if used else T("🔒 This story is paid."))
+        await K.bot.send_message(uid, panel("🔒 " + T("Buy To Continue"), body + "\n" + T("💳 Buy the full story for <b>₹{p}</b> to get every episode.", p=f"{price:g}"),
+                                            T("Bought stories can be forwarded and are never deleted. New episodes are included.")), parse_mode=H,
+                                 reply_markup=IK([[B(f"💳 Buy Story ₹{price:g}", "bs:" + code, style="success")]]))
+    if not parts: return await buy_prompt()
+    RUNNING.add(uid); STOP.discard(uid)
     try:
         prem_fwd, prem_keep = await K.perk(uid, "fwd"), await K.perk(uid, "nodel")
         if await K.bought(uid, code): prem_fwd = prem_keep = True
         protect = f["protect"] and not prem_fwd; ttl = 0 if prem_keep else f["ttl_s"]
-        n0 = await K.bot.send_message(uid, T("📦 Sending <b>{n}</b> episodes in order. Please wait…", n=len(parts)), parse_mode=H)
+        if gated: protect, ttl = True, CFG["spay"].get("free_ttl_s", 300)
+        n0 = await K.bot.send_message(uid, T("📦 Sending <b>{n}</b> episodes in order. Please wait…", n=len(parts)), parse_mode=H,
+                                      reply_markup=IK([[B("⏹ Stop Delivery", f"sx:{uid}", style="danger")]]) if len(parts) > 1 else None)
         allids, sent = [n0.id], 0
         for i in parts:
-            b = s["buttons"][i]
+            if uid in STOP: break
             got = []
-            try: await deliver(uid, code, i, got)
+            try: await deliver(uid, code, i, got, free=bool(gated))
             except Exception: logging.exception("deliver_all part")
             allids += got; sent += 1 if got else 0
             await asyncio.sleep(0.35)
+        stopped = uid in STOP
+        try: await n0.edit_reply_markup(None)
+        except Exception: pass
         await K.ST.update_one({"_id": K.today()}, {"$inc": {"opens": 1}}, upsert=True)
         lines = []
         if prem_fwd or prem_keep: lines.append(T("💎 <b>Premium perks applied</b>"))
-        if sent < len(parts): lines.append(T("⚠️ Only {a} of {b} files could be sent. Please try the missing ones again.", a=sent, b=len(parts)))
+        if stopped: lines.append(T("⏹ <b>Stopped</b> by you after {a} of {b} episodes.", a=sent, b=len(parts)))
+        elif sent < len(parts): lines.append(T("⚠️ Only {a} of {b} files could be sent. Please try the missing ones again.", a=sent, b=len(parts)))
+        if gated: lines.append(T("🎁 <b>Free episodes:</b> {a} of {b} used", a=len((await K.FREEG.find_one({"_id": f"{uid}:{code}"}) or {}).get("got", [])), b=K.free_limit(s)))
         if ttl: lines.append(T("⏳ <b>Auto-delete:</b> {t} (at {u})", t=K.fmt_dur(ttl), u=K.fmt_ist(time.time() + ttl)))
         if protect: lines.append(T("🛡 <b>Protected:</b> forwarding and saving are disabled"))
         head = T("✅ <b>{n}</b> — {x}/{y} episodes sent", n=html.escape(s["name"]), x=sent, y=len(parts))
         n = await K.bot.send_message(uid, head + ("\n\n" + bq("\n".join(lines)) if lines else "") + ("\n\n" + T("Please save the files before they are deleted.") if ttl else ""), parse_mode=H)
         if ttl: await K.schedule_many(uid, allids + [n.id], ttl)
-        await K.log(f"#file_open\n👤 {uid}\n📖 {s['name']} — FULL\n📁 {sent}/{len(parts)} part(s)")
-    finally: RUNNING.discard(uid)
+        await K.log(f"#file_open\n👤 {uid}\n📖 {s['name']} — {'FREE ' if gated else ''}{sent}/{len(parts)}")
+    finally: RUNNING.discard(uid); STOP.discard(uid)
+    if blocked: await buy_prompt()
+
+@Client.on_callback_query(filters.regex(r"^sx:"))
+async def stop_cb(c, q):
+    if q.data.split(":")[1] != str(q.from_user.id): return await q.answer(T("Not your delivery"), show_alert=True)
+    if q.from_user.id not in RUNNING: return await q.answer(T("Nothing is being sent."))
+    STOP.add(q.from_user.id); await q.answer(T("⏹ Stopping…"))
 
 @Client.on_callback_query(filters.regex(r"^(gf|dl|rg):"))
 async def cb(c, q):
