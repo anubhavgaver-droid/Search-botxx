@@ -11,6 +11,7 @@ from ui import sc, T, bq, panel
 
 db = AsyncIOMotorClient(C.MONGO_URI)[C.MONGO_DB]
 S, U, V, SET, DEL = db.stories, db.users, db.views, db.settings, db.dels
+FREEG = db.freegot                                 # free episodes a user already took: _id = "uid:code"
 BUY = db.buys                                     # story purchases: _id = "uid:code"
 VER, ST, IDX, PAY, STR, FOL = db.verify, db.stats, db.idxm, db.pay, db.stream, db.follows   # verification tokens, daily stats, media seen in the index channel
 bot = None                      # set by bot.py
@@ -31,7 +32,8 @@ CFG = {"autodel": 86400,        # SECONDS after which search results are deleted
                    "details": "⏭ No verification links, ever\n📤 Forwarding and saving allowed\n♾ Files stay in your chat (no auto-delete)\n🎬 Streaming player with speed control and sleep timer",
                    "perks": {"skipver": True, "fwd": True, "nodel": False, "stream": True}},
        "spay": {"on": True, "upi": "", "name": "",            # per-story one-time payment (own UPI, separate from Premium)
-                "imap": {"on": False, "email": "", "pw": "", "sender": "", "unique": True, "expire_m": 15}},
+                "paid_mode": False, "free_n": 2, "free_ttl_s": 300,      # verification OFF + paid mode ON: N free episodes per story, then buy
+                "imap": {"on": False, "email": "", "pw": "", "sender": "", "unique": True, "expire_m": 10}},      # expire_m = minutes after the order in which the payment mail is accepted
        "autorefresh": True}                                  # edit old group/channel posts when a story changes
 
 async def save_cfg(key): await SET.update_one({"_id": key}, {"$set": {"v": CFG[key]}}, upsert=True)
@@ -105,32 +107,74 @@ def links(c):
     return (f"https://t.me/{C.BOT_USERNAME}?start=s_{c}",
             f"https://t.me/{C.BOT_USERNAME}/{C.APP_SHORT}?startapp={c}")
 
+_CLEAN = re.compile(r"(?i)\b(?:\d{3,4}p|\d{3,4}x\d{3,4}|x26[45]|h\.?26[45]|hevc|aac\d?|mp3|mp4|mkv|\d{2,3}\s?kbps|\d+(?:\.\d+)?\s?(?:mb|gb))\b")
+_PRE = r"(?:episodes?|ep|e|part|pt|chapter|ch|एपिसोड|भाग)"
+_SEP = r"(?:to|-|–|—|&|se|tak|तक|से)"
+_R1 = re.compile(r"(?i)(?<![a-z])" + _PRE + r"[\s._\-#:]*0*(\d{1,4})\s*" + _SEP + r"\s*(?:" + _PRE + r"[\s._\-#:]*)?0*(\d{1,4})(?!\d)")
+_R2 = re.compile(r"(?<![\d-])0*(\d{1,4})\s*(?:to|-|–|—)\s*0*(\d{1,4})\s*$", re.I)
+_S1 = re.compile(r"(?i)(?<![a-z])" + _PRE + r"[\s._\-#:]*0*(\d{1,4})(?!\d)")
+
+def ep_span(name, caption=""):
+    """(first, last) episode numbers a file covers: EP 12 -> (12, 12); 'EP 1 to 10', 'Ep 1-10', '1 - 10' -> (1, 10); nothing found -> None"""
+    t = re.sub(r"\.[A-Za-z0-9]{2,4}$", "", name or "")
+    for src in (t, (caption or "").split("\n")[0]):
+        src = _CLEAN.sub(" ", src)
+        for rx in (_R1, _R2):
+            m = rx.search(src)
+            if m and 0 < int(m.group(1)) < int(m.group(2)) <= int(m.group(1)) + 999: return int(m.group(1)), int(m.group(2))
+        m = _S1.search(src)
+        if m: return int(m.group(1)), int(m.group(1))
+    t = _CLEAN.sub(" ", t + " " + (caption or "").split("\n")[0])
+    nums = [x for x in re.findall(r"(?<!\d)0*(\d{1,4})(?!\d)", t) if not 1900 <= int(x) <= 2100]       # years are not episodes
+    return (int(nums[-1]), int(nums[-1])) if nums else None
+
 def ep_number(name, caption=""):
-    """episode number from a file name / caption: EP 12, Episode-12, E12, Part 12, एपिसोड 12 ... else the last plain number"""
-    t = re.sub(r"\.[A-Za-z0-9]{2,4}$", "", name or "") + " " + (caption or "").split("\n")[0]
-    t = re.sub(r"(?i)\b(?:\d{3,4}p|\d{3,4}x\d{3,4}|x26[45]|h\.?26[45]|hevc|aac\d?|mp3|mp4|mkv|\d{2,3}\s?kbps|\d+(?:\.\d+)?\s?(?:mb|gb))\b", " ", t)
-    m = re.search(r"(?i)(?<![a-z])(?:episode|ep|e|part|pt|chapter|ch|एपिसोड|भाग)[\s._\-#:]*0*(\d{1,4})(?!\d)", t)
-    if not m:
-        nums = re.findall(r"(?<!\d)0*(\d{1,4})(?!\d)", t)
-        if not nums: return None
-        return int(nums[-1])
-    return int(m.group(1))
+    x = ep_span(name, caption); return x[0] if x else None
 
 def number_files(parsed, lo=None, hi=None, start=0):
-    """episode numbers for files in upload order. parsed = numbers read from the names (None = not found).
-    A range header (EP lo to hi) with exactly as many files as the range = numbered in order."""
-    if lo is not None and hi is not None and len(parsed) == hi - lo + 1 and (None in parsed or len(set(parsed)) < len(parsed) or any(not lo <= x <= hi for x in parsed)):
-        return list(range(lo, hi + 1))
+    """parsed = (first, last) per file in upload order, or None. Returns (first, last) for every file.
+    - "EP lo to hi" header and ONE file: that file covers the whole range
+    - header range with exactly as many files as episodes and unreadable names: numbered in order lo..hi
+    - otherwise unreadable names continue after the last episode"""
+    if lo is not None and hi is not None and hi > lo:
+        if len(parsed) == 1 and (parsed[0] is None or parsed[0][0] == parsed[0][1]): return [(lo, hi)]
+        singles = all(x is None or x[0] == x[1] for x in parsed)
+        if singles and len(parsed) == hi - lo + 1 and (None in parsed or len({x for x in parsed}) < len(parsed) or any(not lo <= x[0] <= hi for x in parsed)):
+            return [(n, n) for n in range(lo, hi + 1)]
     out, last = [], (lo - 1 if lo else start)
     for x in parsed:
-        last = x if x is not None else last + 1
-        out.append(last)
+        if x: out.append(x); last = x[1]
+        else: last += 1; out.append((last, last))
     return out
 
+def ep_label(a, b): return f"EP {a}" if a == b else f"EP {a} to {b}"
+
+def merge_eps(buttons, items):
+    """items = [(first, last, message_id)] -> (buttons, number of replaced files, [labels of new episodes]). Same first/last = same episode: the new file replaces the old one"""
+    have = {(b.get("n"), b.get("e") or b.get("n")): b for b in buttons if "f" in b and b.get("n") is not None}
+    others = [b for b in buttons if not ("f" in b and b.get("n") is not None)]
+    touched, replaced, fresh = set(), 0, []
+    for a, z, fid in items:
+        k = (a, z); b = have.get(k)
+        if b is None:
+            b = have[k] = {"t": ep_label(a, z), "n": a, "f": [fid]}
+            if z > a: b["e"] = z
+            fresh.append(b["t"]); touched.add(k)
+        elif k in touched: b["f"] = sorted(set(b["f"]) | {fid})        # two files for the same episode: both are sent
+        else: b["f"] = [fid]; touched.add(k); replaced += 1
+    return others + sorted(have.values(), key=lambda b: (b.get("n", 0), b.get("e") or b.get("n", 0))), replaced, fresh
+
+def ep_gaps(buttons, cap=20):
+    got = set()
+    for b in buttons:
+        if "f" in b and b.get("n") is not None: got.update(range(b["n"], (b.get("e") or b["n"]) + 1))
+    if not got: return []
+    return [n for n in range(min(got), max(got) + 1) if n not in got][:cap]
+
 def ep_info(s):
-    """(first, last, count) of the episode files of a story"""
-    ns = [b.get("n") for b in s.get("buttons", []) if "f" in b and b.get("n") is not None]
-    return (min(ns), max(ns), len(ns)) if ns else (0, 0, 0)
+    """(first, last, number of files) of the episode files of a story"""
+    bs = [b for b in s.get("buttons", []) if "f" in b and b.get("n") is not None]
+    return (min(b["n"] for b in bs), max(b.get("e") or b["n"] for b in bs), len(bs)) if bs else (0, 0, 0)
 
 def cap(s):
     h = html.escape
@@ -140,6 +184,10 @@ def cap(s):
     L.append(T("📊 <b>Status:</b> {st}", st=sc("✅ Completed" if s["status"] == "completed" else "🔄 Ongoing")))
     L.append(T("🎞 <b>Episodes:</b> {r}/{t}", r=s["released"], t=s["total"]))
     if n: L.append(T("📁 <b>Files:</b> EP {a} to EP {b}  ({n})", a=a, b=b, n=n))
+    pr = story_price(s)
+    if pr:
+        L.append(T("💳 <b>Price:</b> ₹{p}", p=f"{pr:g}"))
+        if paid_mode(): L.append(T("🎁 <b>Free:</b> {n} episode(s), auto-delete in {m} min", n=free_limit(s), m=max(1, CFG["spay"].get("free_ttl_s", 300) // 60)))
     d = s.get("desc") or ""; d = d if len(d) < 600 else d[:600] + "…"
     return f"🎧 <b>{h(s['name'])}</b>\n\n{bq(chr(10).join(L))}" + (f"\n\n{bq('📖 ' + h(d), True)}" if d else "")
 
@@ -154,7 +202,9 @@ def story_kb(s, following=False):
 
 def group_kb(s):
     b, a = links(s["_id"])
-    return IK([[B("📱 Open in Mini App", u=a, style="primary"), B("🤖 Open in Bot", u=b, style="success")]])
+    rows = [[B("📱 Open in Mini App", u=a, style="primary"), B("🤖 Open in Bot", u=b, style="success")]]
+    if story_price(s): rows.append([B(f"💳 Buy Story ₹{story_price(s):g}", u=f"https://t.me/{C.BOT_USERNAME}?start=buy_{s['_id']}", style="success")])
+    return IK(rows)
 
 
 # ---------- parts keyboard (custom reply keyboard, 2 x 2 grid, stays until closed) ----------
@@ -333,6 +383,19 @@ async def perk(uid, name):
     """True when premium is ON, the user is premium and this perk is switched on"""
     return bool(CFG["premium"]["perks"].get(name)) and await is_premium(uid)
 
+def verify_active():
+    v = CFG["verify"]; return bool(v["on"] and v["domain"] and v["key"])
+
+def paid_mode():
+    """verification OFF + paid mode ON: priced stories give a few free episodes, the rest needs a purchase"""
+    return bool(CFG["spay"]["on"] and CFG["spay"].get("paid_mode") and not verify_active())
+
+def story_price(s):
+    p = s.get("pay") or {}; return float(p["price"]) if CFG["spay"]["on"] and p.get("on") and p.get("price") else 0.0
+
+def free_limit(s):
+    p = s.get("pay") or {}; return int(p["free"]) if p.get("free") is not None else int(CFG["spay"].get("free_n", 2))
+
 async def bought(uid, code):
     """True when this user paid for this story (unlocked forever, new episodes included)"""
     return bool(await BUY.find_one({"_id": f"{uid}:{code}"}, {"_id": 1}))
@@ -375,7 +438,11 @@ async def log(text):
     if LOG["chat"]: asyncio.create_task(_log(text))
 
 class LogH(logging.Handler):       # forwards every ERROR in the bot to the log channel
+    GONE = ("UserIsBlocked", "InputUserDeactivated", "UserDeactivated", "UserDeactivatedBan", "PeerIdInvalid", "UserIsBot")    # the user blocked the bot / left Telegram: nothing to fix
+
     def emit(self, r):
+        if r.exc_info and type(r.exc_info[1]).__name__ in self.GONE: return
+        if any(g.lower() in str(r.getMessage()).lower() or ("USER_IS_BLOCKED" in str(r.exc_text or "")) for g in self.GONE): return      # same error logged as plain text
         if r.levelno >= logging.ERROR and not _sending and LOG["chat"]:
             try: asyncio.get_event_loop().create_task(_log(f"#error\n{r.name}\n{self.format(r)[-900:]}"))
             except Exception: pass
