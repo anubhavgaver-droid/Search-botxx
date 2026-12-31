@@ -1,5 +1,6 @@
 import asyncio, datetime, html, re, time
 from pyrogram import Client, filters
+from pyrogram.errors import FloodWait
 import config as C, core as K
 from core import CFG, S, SET
 from ui import T, panel, sc
@@ -34,25 +35,38 @@ async def collect(lo, hi):
     ids = [x["_id"] async for x in K.IDX.find({"_id": {"$gt": lo, "$lt": hi}}, {"_id": 1})]   # (sorted() cannot take an async generator)
     return sorted(ids)
 
+async def scan(lo, hi):
+    """EVERY message of the channel between the story-name line and the done line, read straight from Telegram (not from the live updates, which can
+    drop messages when hundreds of files are forwarded at once). Returns (messages with a file, True if every batch could be read)"""
+    db, ids, out, ok = CFG["files"]["db"], list(range(lo + 1, hi)), [], True
+    for i in range(0, len(ids), 150):
+        msgs = None
+        for t in range(4):
+            try: msgs = await K.bot.get_messages(db, ids[i:i + 150]); break
+            except FloodWait as e: await asyncio.sleep(e.value + 1)
+            except Exception: await asyncio.sleep(1.5)
+        if msgs is None: ok = False; continue
+        out += [x for x in msgs if x and not getattr(x, "empty", False) and x.media]
+    return out, ok
+
+def fname(x):
+    fo = x.document or x.video or x.audio or x.voice or x.animation
+    return (getattr(fo, "file_name", None) or getattr(fo, "title", None) or "") if fo else ""
+
 async def finish(end_id):
     x = await SET.find_one_and_update({"_id": "idx", "v.code": {"$exists": True}}, {"$set": {"v": None}})   # takes the open session (only one caller gets it)
     if not x: return
     v = x["v"]; s = await S.find_one({"_id": v["code"]})
     if not s: return
-    files = await collect(v["hid"], end_id)
-    if not files: return await tell(panel("⚠️ No Files Found", T("{l}: no files were found between the EP line and <code>done</code>, so no button was created.", l=html.escape(v["label"]))))
+    msgs, ok = await scan(v["hid"], end_id)
+    seen = await collect(v["hid"], end_id) if not msgs or not ok else []         # fallback: the files the bot saw live
+    by = {m.id: m for m in msgs}
+    files = sorted(set(by) | set(seen))
+    if not files: return await tell(panel("⚠️ No Files Found", T("{l}: no files were found between the story name and <code>done</code>, so nothing was saved.", l=html.escape(v["label"] or s["name"]))))
     lo = hi = None                                                   # "EP 1 to 10" -> 1 and 10 ("EP 7" -> 7 and 7)
     nums = [int(n) for n in re.findall(r"\d+", v["label"])]
     if nums: lo, hi = nums[0], nums[-1]
-    parsed = []
-    for i in range(0, len(files), 100):                              # read each file's name / caption to find its episode number(s)
-        try: msgs = await K.bot.get_messages(CFG["files"]["db"], files[i:i + 100])
-        except Exception: msgs = []
-        by = {x.id: x for x in msgs if x and not getattr(x, "empty", False)}
-        for fid in files[i:i + 100]:
-            x = by.get(fid); fo = x and (x.document or x.video or x.audio or x.voice or x.animation)
-            name = (getattr(fo, "file_name", None) or getattr(fo, "title", None) or "") if fo else ""
-            parsed.append(K.ep_span(name, (x.caption or "") if x else ""))
+    parsed = [K.ep_span(fname(by[f]), by[f].caption or "") if f in by else None for f in files]      # every file's own name / caption is read
     start = max([(b.get("e") or b.get("n") or 0) for b in s["buttons"]] + [0])
     spans = K.number_files(parsed, lo, hi, start)                    # unnumbered files continue after the last episode
     s["buttons"], replaced, new_part = K.merge_eps(s["buttons"], [(a, z, fid) for (a, z), fid in zip(spans, files)])
@@ -61,10 +75,18 @@ async def finish(end_id):
     await S.update_one({"_id": s["_id"]}, {"$set": {"buttons": s["buttons"], "released": rel, "total": max(s["total"], rel, top), "updated": time.time()}})
     K.bust(); K.touch(s["_id"])
     if new_part: K.bg(K.notify_followers(s["_id"], [new_part[0] if len(new_part) == 1 else f"{new_part[0]} … {new_part[-1]}"]))    # followers get a DM
-    a, z, cnt = K.ep_info(s); gaps = K.ep_gaps(s["buttons"])
-    lines = [T("📁 Files added now: <b>{n}</b>", n=len(files)), T("🎞 Total files: <b>{n}</b>", n=cnt), T("▶️ First episode: <b>EP {a}</b>", a=a), T("🏁 Last episode: <b>EP {z}</b>", z=z)]
+    a, z, cnt = K.ep_info(s); gaps = K.ep_gaps(s["buttons"]); nf = sum(1 for p in parsed if p is None)
+    first = next((f for f in files if f in by), None)
+    lines = [T("📁 Files read in the channel: <b>{n}</b>", n=len(files)), T("🎞 Total files in the story: <b>{n}</b>", n=cnt),
+             T("▶️ First episode: <b>EP {a}</b>", a=a), T("🏁 Last episode: <b>EP {z}</b>", z=z)]
+    if first: lines.append(T("🔎 First file: {n}", n=html.escape(fname(by[first])[:60] or "-")))
+    if replaced: lines.append(T("♻️ Replaced (same episodes): <b>{n}</b>", n=replaced))
+    if nf: lines.append(T("⚠️ No number in the name for <b>{n}</b> file(s): numbered in order.", n=nf))
+    if not ok: lines.append(T("⚠️ Some of the channel could not be read. Write <code>done</code> again if the count looks short."))
     if gaps: lines.append(T("⚠️ Missing numbers: {m}", m=", ".join(map(str, gaps)) + (" …" if len(gaps) == 20 else "")))
     await tell(panel("✅ " + s["name"][:40], "\n".join(lines)), s["_id"])
+    try: await K.bot.send_photo(C.OWNER_ID, s["photo"], caption=K.cap(s), reply_markup=K.story_kb(s, False))          # the story card as users see it now
+    except Exception: pass
 
 @Client.on_message(filters.channel & dbchat & filters.text)
 async def idx_text(c, m):

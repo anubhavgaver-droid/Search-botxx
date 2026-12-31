@@ -1,6 +1,8 @@
 """Send All / Select Range for a story whose episodes are single files (EP 1 ... EP N)."""
 import re, time
 from pyrogram import Client, filters
+from pyrogram.enums import ChatType, ParseMode
+import config as C
 import core as K
 from core import B, IK, S, flow, ep_info
 from ui import T, panel
@@ -15,7 +17,7 @@ async def _story(code):
 async def range_menu(target, code, page=0, edit=False):
     s = await _story(code)
     if not s or not ep_info(s)[2]:
-        return await target.reply(T("📭 No parts are available for this story yet."))
+        return await (K.bot.send_message(target, T("📭 No parts are available for this story yet.")) if isinstance(target, int) else target.reply(T("📭 No parts are available for this story yet.")))
     a, b, n = ep_info(s); starts = list(range(a, b + 1, CHUNK)); pages = (len(starts) + PER_PAGE - 1) // PER_PAGE
     page = max(0, min(page, pages - 1)); cur = starts[page * PER_PAGE:(page + 1) * PER_PAGE]
     rows, row = [], []
@@ -28,6 +30,7 @@ async def range_menu(target, code, page=0, edit=False):
     rows.append([B("✍️ Type My Range", "gc:" + code, style="primary")]); rows.append([B("📦 Send All", "ga:" + code, style="success")])
     rows.append([B("⬅️ Back", "gb:" + code), B("❌ Close", "gz:x", style="danger")])
     txt = panel("🎯 " + s["name"][:40], T("🎞 Episodes available: <b>{a}</b> to <b>{b}</b>  ({n} files)", a=a, b=b, n=n), T("Pick a range 👇"))
+    if isinstance(target, int): return await K.bot.send_message(target, txt, parse_mode=ParseMode.HTML, reply_markup=IK(rows))      # from a group: the menu goes to the user's private chat
     return await (target.edit_text(txt, reply_markup=IK(rows)) if edit else target.reply(txt, reply_markup=IK(rows)))
 
 @Client.on_callback_query(filters.regex(r"^(ga|gr|gx|gc|gb|gz):"))
@@ -43,6 +46,12 @@ async def cb(c, q):
         a, b, n = ep_info(s); await q.answer()
         return await q.message.edit_text(panel("📖 " + s["name"][:50], T("🎞 Episodes: <b>{a}</b> to <b>{b}</b>  ({n} files)", a=a, b=b, n=n), T("Choose 👇")),
                                          reply_markup=IK([[B(f"📦 Send All ({n})", "ga:" + code, style="success")], [B("🎯 Select Range", "gr:" + code, style="primary")], [B("❌ Close", "gz:x", style="danger")]]))
+    if q.message.chat.type not in (ChatType.PRIVATE, ChatType.BOT) and act in ("ga", "gr"):
+        # tapped in a GROUP: everybody keeps seeing only the search card; the files / the range menu go to this user's private chat
+        r = await K.tg("sendChatAction", chat_id=uid, action="typing")
+        if not r.get("ok"): return await q.answer(url=f"https://t.me/{C.BOT_USERNAME}?start={act}_{code}")       # never started the bot: open it, it continues there
+        await q.answer(T("📩 Sent to your private chat"))
+        return await (request(uid, code, FULL) if act == "ga" else range_menu(uid, code))
     if act == "ga": await q.answer(); return await request(uid, code, FULL)
     if act == "gr":
         await q.answer(); return await range_menu(q.message, code, int(p[2]) if len(p) > 2 else 0, edit=True)

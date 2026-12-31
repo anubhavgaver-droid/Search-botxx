@@ -76,7 +76,7 @@ async def flow_text(c, m):
         if old:                                                  # same name = update: new files are added to the saved story
             s["code"] = old["_id"]; d["name"] = old["name"]; nx = "files"
             await m.reply(T("♻️ <b>{n}</b> already exists. The new files will be added to it.", n=html.escape(old["name"])))
-        else: d["name"] = t; nx = "total"
+        else: d["name"] = t; nx = "status"                 # no episode counts are asked: the bot counts the files itself
     elif step == "files":
         if t == "❌ Cancel":
             st.pop(uid); return await m.reply(T("❌ Cancelled."), reply_markup=ReplyKeyboardRemove())
@@ -212,12 +212,12 @@ async def story_menu(m, code):
              [stt],
              [B("📎 Share Links", "lk:" + code), B("📢 Send Notification", "nf:" + code)],
              [B("💰 Payment", "sp:m:" + code), B("🔄 Refresh Posts", "rf:" + code)],
-             [B("🗑 Delete Story", "del:" + code)], [B("⬅️ Back", "mng")]])
+             [B("🧹 Clear All Episodes", "ce:" + code), B("🗑 Delete Story", "del:" + code)], [B("⬅️ Back", "mng")]])
     a, z, n = K.ep_info(s)
     info = T("📊 Status: {st}\n🎞 Episodes: EP {a} to EP {z}\n📁 Files: {b}\n📌 Posts: {p}", st=sc(s["status"].title()), a=a, z=z, b=n, p=len(s.get("posts", [])))
     await m.edit_text(f"📖 <b>{html.escape(s['name'])}</b>\n\n{bq(info)}", reply_markup=kb)
 
-@Client.on_callback_query(filters.regex(r"^(adm|add|mng|m:|lk:|del:|dy:|ab:|rb:|rbx:|cp:|so:|ue:|pf:|lg:|stt:|skipb$|more$|done$)"))
+@Client.on_callback_query(filters.regex(r"^(adm|add|mng|m:|lk:|del:|dy:|ab:|ce:|cy:|rb:|rbx:|cp:|so:|ue:|pf:|lg:|stt:|skipb$|more$|done$)"))
 async def cb(c, q):
     uid, d, m = q.from_user.id, q.data, q.message
     if uid != C.OWNER_ID: return await q.answer(T("Admin only"), show_alert=True)
@@ -260,6 +260,12 @@ async def cb(c, q):
         if int(i) < len(bs): bs.pop(int(i))
         await S.update_one({"_id": k}, {"$set": {"buttons": bs, "updated": time.time()}})
         K.touch(k); await q.answer(T("Button removed")); return await story_menu(m, k)
+    if d.startswith("ce:"):                                  # start again: remove every episode file entry, then write the name + done in the channel
+        return await m.edit_text(T("🧹 Remove <b>all</b> episodes of this story? The files stay in the DB channel; write the story name and <code>done</code> there to add them again."),
+                                 reply_markup=IK([[B("✅ Yes, Clear", "cy:" + d[3:], style="danger"), B("❌ No", "m:" + d[3:])]]))
+    if d.startswith("cy:"):
+        await S.update_one({"_id": d[3:]}, {"$set": {"buttons": [], "released": 0, "updated": time.time()}}); K.touch(d[3:]); bust()
+        await q.answer(T("Cleared")); return await story_menu(m, d[3:])
     if d.startswith("ue:"):
         st[uid] = {"d": {"buttons": []}, "code": d[3:]}; return await go(uid, "ueps")
     if d.startswith("ab:"):
@@ -269,9 +275,8 @@ async def cb(c, q):
     if d.startswith("pf:"): sd["platform"] = d[3:]; await go(uid, "lang")
     elif d.startswith("lg:"): sd["lang"] = d[3:]; await go(uid, "name")
     elif d.startswith("stt:"):
-        sd["status"] = d[4:]
-        if d[4:] == "completed": sd["released"] = sd["total"]
-        await go(uid, "released" if d[4:] == "ongoing" else "desc")
+        sd["status"] = d[4:]; sd["total"] = sd["released"] = 0
+        await go(uid, "desc")
     elif d == "skipb": await finish(uid)
     elif d == "more": await go(uid, "bname")
     elif d == "done": await finish(uid)
