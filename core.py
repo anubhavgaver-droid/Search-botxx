@@ -182,8 +182,8 @@ def cap(s):
     if s.get("platform"): L.append(T("📺 <b>Platform:</b> {p}", p=h(s["platform"])))
     if s.get("lang"): L.append(T("🌐 <b>Language:</b> {l}", l=h(s["lang"])))
     L.append(T("📊 <b>Status:</b> {st}", st=sc("✅ Completed" if s["status"] == "completed" else "🔄 Ongoing")))
-    L.append(T("🎞 <b>Episodes:</b> {r}/{t}", r=s["released"], t=s["total"]))
-    if n: L.append(T("📁 <b>Files:</b> EP {a} to EP {b}  ({n})", a=a, b=b, n=n))
+    if n: L.append(T("🎞 <b>Episodes:</b> EP {a} to EP {b}  ({n} files)", a=a, b=b, n=n))
+    elif s["total"]: L.append(T("🎞 <b>Episodes:</b> {r}/{t}", r=s["released"], t=s["total"]))
     pr = story_price(s)
     if pr:
         L.append(T("💳 <b>Price:</b> ₹{p}", p=f"{pr:g}"))
@@ -203,6 +203,8 @@ def story_kb(s, following=False):
 def group_kb(s):
     b, a = links(s["_id"])
     rows = [[B("📱 Open in Mini App", u=a, style="primary"), B("🤖 Open in Bot", u=b, style="success")]]
+    n = ep_info(s)[2]
+    if n: rows.append([B(f"📦 Send All ({n})", "ga:" + s["_id"], style="success"), B("🎯 Select Range", "gr:" + s["_id"], style="primary")])      # the files go to the requester's private chat only
     if story_price(s): rows.append([B(f"💳 Buy Story ₹{story_price(s):g}", u=f"https://t.me/{C.BOT_USERNAME}?start=buy_{s['_id']}", style="success")])
     return IK(rows)
 
@@ -536,7 +538,8 @@ def notice(s, kind):
     if s.get("platform"): L.append(T("📺 <b>Platform:</b> {p}", p=h(s["platform"])))
     if s.get("lang"): L.append(T("🌐 <b>Language:</b> {l}", l=h(s["lang"])))
     L.append(T("📊 <b>Status:</b> {s}", s=sc(state)))
-    L.append(T("🎞 <b>Episodes:</b> {a} to {b}  ({n} files)", a=a, b=b, n=n) if n else T("🎞 <b>Episodes:</b> {r}/{t}", r=s["released"], t=s["total"]))
+    if n: L.append(T("🎞 <b>Episodes:</b> {a} to {b}  ({n} files)", a=a, b=b, n=n))
+    elif s["total"]: L.append(T("🎞 <b>Episodes:</b> {r}/{t}", r=s["released"], t=s["total"]))
     if kind != "new" and s["buttons"]: L.append(T("🆕 <b>Latest:</b> {x}", x=h(s["buttons"][-1]["t"])))
     head = sc("🆕 New Story Added!" if kind == "new" else "🔔 New Update!")
     return f"<b>{head}</b>\n\n🎧 <b>{h(s['name'])}</b>\n\n{bq(chr(10).join(L))}" + (f"\n\n{bq('📖 ' + h(d), True)}" if d else "")
