@@ -11,6 +11,7 @@ from ui import sc, T, bq, panel
 
 db = AsyncIOMotorClient(C.MONGO_URI)[C.MONGO_DB]
 S, U, V, SET, DEL = db.stories, db.users, db.views, db.settings, db.dels
+LIKES, PROG, COMBO = db.likes, db.progress, db.combos      # likes, where each user stopped in each story, combo offers
 FREEG = db.freegot                                 # free episodes a user already took: _id = "uid:code"
 BUY = db.buys                                     # story purchases: _id = "uid:code"
 VER, ST, IDX, PAY, STR, FOL = db.verify, db.stats, db.idxm, db.pay, db.stream, db.follows   # verification tokens, daily stats, media seen in the index channel
@@ -34,6 +35,7 @@ CFG = {"autodel": 86400,        # SECONDS after which search results are deleted
        "spay": {"on": True, "upi": "", "name": "",            # per-story one-time payment (own UPI, separate from Premium)
                 "paid_mode": False, "free_n": 2, "free_ttl_s": 300,      # verification OFF + paid mode ON: N free episodes per story, then buy
                 "imap": {"on": False, "email": "", "pw": "", "sender": "", "unique": True, "expire_m": 10}},      # expire_m = minutes after the order in which the payment mail is accepted
+       "growth": {"refer": {"on": True, "hours": 12, "max": 30}, "sod": {"on": False, "hour": 20, "last": "", "code": ""}},     # refer & earn, story of the day
        "autorefresh": True}                                  # edit old group/channel posts when a story changes
 
 async def save_cfg(key): await SET.update_one({"_id": key}, {"$set": {"v": CFG[key]}}, upsert=True)
@@ -176,37 +178,65 @@ def ep_info(s):
     bs = [b for b in s.get("buttons", []) if "f" in b and b.get("n") is not None]
     return (min(b["n"] for b in bs), max(b.get("e") or b["n"] for b in bs), len(bs)) if bs else (0, 0, 0)
 
-def cap(s):
-    h = html.escape
-    a, b, n = ep_info(s); L = []
-    if s.get("platform"): L.append(T("📺 <b>Platform:</b> {p}", p=h(s["platform"])))
-    if s.get("lang"): L.append(T("🌐 <b>Language:</b> {l}", l=h(s["lang"])))
-    L.append(T("📊 <b>Status:</b> {st}", st=sc("✅ Completed" if s["status"] == "completed" else "🔄 Ongoing")))
+def compact(n):
+    n = int(n or 0)
+    return f"{n / 1000:.1f}k".replace(".0k", "k") if n >= 1000 else str(n)
+
+def ago(ts):
+    d = max(0, time.time() - ts)
+    return T("just now") if d < 120 else T("{n} min ago", n=int(d // 60)) if d < 3600 else T("{n}h ago", n=int(d // 3600)) if d < 86400 else T("{n}d ago", n=int(d // 86400))
+
+def cap(s, followers=0):
+    """the story card: title, badges, progress, stats, details and the description"""
+    h = html.escape; a, b, n = ep_info(s); done = s["status"] == "completed"
+    badges = [T("✅ Completed") if done else T("🔥 Ongoing")]
+    if s.get("new_at") and s.get("new_label") and time.time() - s["new_at"] < 3 * 86400: badges.append(T("🆕 New: {l} · {t}", l=h(s["new_label"]), t=ago(s["new_at"])))
+    out = [f"🎧 <b>{h(s['name'])}</b>", "  •  ".join(badges)]
+    r, t = s.get("released", 0), s.get("total", 0)
+    if not done and t > r > 0:
+        k = max(1, round(10 * r / t)); out.append("▰" * k + "▱" * (10 - k) + f"  {r}/{t}")
+    stats = [f"👁 {compact(s.get('views', 0))}", f"❤️ {compact(s.get('likes', 0))}", f"🔔 {compact(followers)}"]
+    if s.get("platform"): stats.append("📺 " + h(s["platform"]))
+    if s.get("lang"): stats.append("🌐 " + h(s["lang"]))
+    out.append("  ".join(stats))
+    L = []
     if n: L.append(T("🎞 <b>Episodes:</b> EP {a} to EP {b}  ({n} files)", a=a, b=b, n=n))
-    elif s["total"]: L.append(T("🎞 <b>Episodes:</b> {r}/{t}", r=s["released"], t=s["total"]))
+    elif t: L.append(T("🎞 <b>Episodes:</b> {r}/{t}", r=r, t=t))
     pr = story_price(s)
     if pr:
-        L.append(T("💳 <b>Price:</b> ₹{p}", p=f"{pr:g}"))
-        if paid_mode(): L.append(T("🎁 <b>Free:</b> {n} episode(s), auto-delete in {m} min", n=free_limit(s), m=max(1, CFG["spay"].get("free_ttl_s", 300) // 60)))
+        L.append(T("🎁 <b>First {n} free</b> · Full story ₹{p}", n=free_limit(s), p=f"{pr:g}") if paid_mode() else T("💳 <b>Full story unlock:</b> ₹{p}", p=f"{pr:g}"))
+    txt = "\n".join(out) + ("\n\n" + bq("\n".join(L)) if L else "")
     d = s.get("desc") or ""; d = d if len(d) < 600 else d[:600] + "…"
-    return f"🎧 <b>{h(s['name'])}</b>\n\n{bq(chr(10).join(L))}" + (f"\n\n{bq('📖 ' + h(d), True)}" if d else "")
+    return txt + (f"\n\n{bq('📖 ' + h(d), True)}" if d else "")
 
-def story_kb(s, following=False):
-    rows = [[B("📱 Open in Mini App", w=f"{C.BASE_URL}/app?s={s['_id']}", style="primary")]]
-    n = ep_info(s)[2]
-    if n: rows.append([B(f"📦 Send All ({n})", "ga:" + s["_id"], style="success"), B("🎯 Select Range", "gr:" + s["_id"], style="primary")])
-    pay = s.get("pay") or {}
-    if CFG["spay"]["on"] and pay.get("on") and pay.get("price"): rows.append([B(f"💳 Buy Story ₹{pay['price']:g}", "bs:" + s["_id"], style="success")])
-    rows.append([B("🔕 Unfollow Story", "uf:" + s["_id"], style="danger") if following else B("🔔 Follow Story", "fo:" + s["_id"], style="primary")])
+def story_kb(s, following=False, cont=None, owned=False, liked=False):
+    code = s["_id"]; bs = [x for x in s.get("buttons", []) if "f" in x and x.get("n") is not None]; rows = []
+    if bs:
+        f0, l0 = bs[0], bs[-1]
+        row = [B(f"▶️ Start {f0['t']}", f"gx:{code}:{f0['n']}-{f0.get('e') or f0['n']}", style="success")]
+        if l0 is not f0: row.append(B(f"⚡ Latest {l0['t']}", f"gx:{code}:{l0['n']}-{l0.get('e') or l0['n']}", style="primary"))
+        rows.append(row)
+        if cont: rows.append([B(f"↩️ Continue EP {cont[0]}", f"gx:{code}:{cont[0]}-{cont[1]}", style="primary")])
+        rows.append([B(f"📦 Send All ({len(bs)})", "ga:" + code, style="success"), B("🎯 Select Range", "gr:" + code, style="primary")])
+    pr = story_price(s)
+    if pr and not owned: rows.append([B(f"🔓 Unlock Full Story ₹{pr:g}", "bs:" + code, style="success")])
+    rows.append([B("🔕 Unfollow" if following else "🔔 Follow", ("uf:" if following else "fo:") + code, style="danger" if following else "primary"),
+                 B("💔 Unlike" if liked else "❤️ Like", "lv:" + code), B("📱 Mini App", w=f"{C.BASE_URL}/app?s={code}", style="primary")])
     return IK(rows)
+
+async def card_kb(s, uid, following=None):
+    """the full keyboard of a story card for this user (continue point, owned, liked)"""
+    code = s["_id"]
+    if following is None: following = await is_following(uid, code)
+    cont = None; p = await PROG.find_one({"_id": f"{uid}:{code}"})
+    if p:
+        nxt = next((x for x in s.get("buttons", []) if "f" in x and x.get("n") is not None and x["n"] > p.get("last", 0)), None)
+        if nxt: cont = (nxt["n"], nxt.get("e") or nxt["n"])
+    return story_kb(s, following, cont, await bought(uid, code), bool(await LIKES.find_one({"_id": f"{uid}:{code}"}, {"_id": 1})))
 
 def group_kb(s):
     b, a = links(s["_id"])
-    rows = [[B("📱 Open in Mini App", u=a, style="primary"), B("🤖 Open in Bot", u=b, style="success")]]
-    n = ep_info(s)[2]
-    if n: rows.append([B(f"📦 Send All ({n})", "ga:" + s["_id"], style="success"), B("🎯 Select Range", "gr:" + s["_id"], style="primary")])      # the files go to the requester's private chat only
-    if story_price(s): rows.append([B(f"💳 Buy Story ₹{story_price(s):g}", u=f"https://t.me/{C.BOT_USERNAME}?start=buy_{s['_id']}", style="success")])
-    return IK(rows)
+    return IK([[B("📱 Open in Mini App", u=a, style="primary"), B("🤖 Open in Bot", u=b, style="success")]])
 
 
 # ---------- parts keyboard (custom reply keyboard, 2 x 2 grid, stays until closed) ----------
@@ -306,12 +336,14 @@ async def init():
     x = await SET.find_one({"_id": "log"}); LOG["chat"] = x and x.get("chat")
     x = await SET.find_one({"_id": "autodel"})
     CFG["autodel"] = (x.get("s") if x.get("s") is not None else x.get("h", 24) * 3600) if x else 86400   # old docs stored hours
-    for k in ("verify", "verify2", "files", "premium", "spay"):
+    for k in ("verify", "verify2", "files", "premium", "spay", "growth"):
         x = await SET.find_one({"_id": k})
         if x: CFG[k].update(x["v"])
     await BUY.create_index("uid")
     for k, d in {"skipver": True, "fwd": True, "nodel": False, "stream": True}.items(): CFG["premium"]["perks"].setdefault(k, d)
     await U.create_index("pu"); await FOL.create_index("code"); await FOL.create_index("uid")
+    if not CFG["premium"]["plans"]:                            # a ready weekly plan: the admin can edit its price in the Premium menu
+        CFG["premium"]["plans"].append({"id": rid(), "name": "Weekly Premium", "days": 7, "price": 29}); await save_cfg("premium")
     v, f = CFG["verify"], CFG["files"]                  # old settings stored hours / minutes: convert once
     if "hours" in v: v["valid_s"] = int(v.pop("hours") * 3600)
     if "ttl" in f: f["ttl_s"] = int(f.pop("ttl") * 60)
@@ -327,15 +359,16 @@ async def set_follow(uid, code, on):
     if on: await FOL.update_one({"_id": f"{uid}:{code}"}, {"$set": {"uid": uid, "code": code, "at": time.time()}}, upsert=True)
     else: await FOL.delete_one({"_id": f"{uid}:{code}"})
 
-async def notify_followers(code, labels):
+async def notify_followers(code, labels, rng=None):
     """DM everyone who follows the story: new part(s) were added"""
     s = await S.find_one({"_id": code}, {"photo": 0})
     if not s or not labels: return
     names = "\n".join(T("🆕 <b>{l}</b>", l=html.escape(x)) for x in labels[:6]) + (T("\n… and {n} more", n=len(labels) - 6) if len(labels) > 6 else "")
     text = panel("🔔 New Episode Added", f"🎧 <b>{html.escape(s['name'])}</b>\n{names}\n" + T("🎞 Episodes: {r}/{t}", r=s["released"], t=s["total"]),
                  T("You get this because you follow this story."))
-    kb = {"inline_keyboard": [[{"text": sc("📖 Open Story"), "style": "success", "callback_data": "st:" + code}],
-                              [{"text": sc("🔕 Unfollow"), "style": "danger", "callback_data": f"uf:{code}:n"}]]}
+    kb = {"inline_keyboard": ([[{"text": sc("▶️ Play " + (labels[0] if len(labels) == 1 else "New Episodes")), "style": "success", "url": f"https://t.me/{C.BOT_USERNAME}?start=gx_{code}_{rng[0]}-{rng[1]}"}]] if rng else [])
+                              + [[{"text": sc("📖 Open Story"), "style": "primary", "callback_data": "st:" + code}],
+                                 [{"text": sc("🔕 Unfollow"), "style": "danger", "callback_data": f"uf:{code}:n"}]]}
     sent = gone = 0
     async for f in FOL.find({"code": code}, {"uid": 1}):
         for _ in range(2):
@@ -521,9 +554,10 @@ async def send_story(m, code, group=False, auto=False, user=None):
         return
     bg(_bump(code))
     u = user or m.from_user
-    following = bool(u) and not group and await is_following(u.id, code)
-    x = await m.reply_photo(s["photo"], caption=cap(s), parse_mode=ParseMode.HTML,
-                            reply_markup=group_kb(s) if group else story_kb(s, following))
+    fc = await FOL.count_documents({"code": code})
+    if group or not u or u.is_bot: kb = group_kb(s) if group else story_kb(s, False)
+    else: kb = await card_kb(s, u.id)
+    x = await m.reply_photo(s["photo"], caption=cap(s, fc), parse_mode=ParseMode.HTML, reply_markup=kb)
     if auto: keep(x)                                        # no episode keyboard yet: the user opens it with "Get Episodes"
     if u and not u.is_bot:        # anonymous admins / channel posts in groups have no user to count
         bg(track(u, s, f"group {m.chat.title}" if group else "bot"))

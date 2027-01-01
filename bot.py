@@ -22,7 +22,7 @@ async def main():
     await core.init()
     core.bg(core.sweeper())
     core.bg(core.premium_reminders())
-    from plugins import storypay; core.bg(storypay.payment_watcher())      # reads payment mails from Gmail
+    from plugins import storypay, growth; core.bg(storypay.payment_watcher()); core.bg(growth.sod_loop())      # Gmail payment reader, Story of the Day
     run = web.AppRunner(make_app()); await run.setup()
     await web.TCPSite(run, "0.0.0.0", C.PORT).start()
     await core.log("#restart\n✅ Bot started")
