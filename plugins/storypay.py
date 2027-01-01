@@ -273,7 +273,6 @@ async def story_screen(code):
 
 def main_kb():
     return IK([[B("💰 Story Payments - " + ("✅" if SP()["on"] else "❌"), "sp:tg")],
-               [B("🎁 Paid Mode - " + ("✅" if SP().get("paid_mode") else "❌"), "sp:pm")],
                [B(f"🎁 Free Episodes: {SP().get('free_n', 2)}", "sp:fn"), B(f"⏱ Free Delete: {SP().get('free_ttl_s', 300) // 60} min", "sp:ft")],
                [B("🏦 UPI Details", "sp:upi"), B("📧 Gmail Auto-Verify", "sp:gm")],
                [B("🔄 Price: All Ongoing", "sp:all:o"), B("✅ Price: All Completed", "sp:all:c")],
@@ -296,9 +295,9 @@ async def admin_cb(c, q):
     if uid != C.OWNER_ID: return await q.answer(T("Admin only"), show_alert=True)
     edit = lambda txt, kb: m.edit_text(txt, reply_markup=kb); sv = lambda: K.save_cfg("spay"); cfg = SP()
     async def home():
-        body = T("💰 Story payments: <b>{s}</b>\n🏦 UPI: <b>{u}</b>\n📧 Gmail auto-verify: <b>{g}</b>\n🎁 Paid mode: <b>{m}</b>", s=sc("ON" if cfg["on"] else "OFF"), u=html.escape(cfg["upi"] or "not set"),
+        body = T("💰 Story payments: <b>{s}</b>\n🏦 UPI: <b>{u}</b>\n📧 Gmail auto-verify: <b>{g}</b>\n🎁 Mode: <b>{m}</b>", s=sc("ON" if cfg["on"] else "OFF"), u=html.escape(cfg["upi"] or "not set"),
                  g=sc("ON" if IM()["on"] and IM()["email"] and IM()["pw"] else "OFF"),
-                 m=sc(("ON" if K.paid_mode() else ("waiting: verification is ON" if cfg.get("paid_mode") else "OFF"))))
+                 m=sc(("BUY: free episodes, then buy the story" if K.paid_mode() else "VERIFICATION (verification is ON)")))
         return await edit(panel("💰 Story Payments", body, T("Each story has its own price. Open a story → 💰 Payment.")), main_kb())
     if d == "sp:menu": return await home()
     if d == "sp:tg": cfg["on"] = not cfg["on"]; await sv(); return await home()

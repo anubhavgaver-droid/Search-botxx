@@ -19,7 +19,7 @@ def home_kb(is_owner):
             [B("🔄 Ongoing", "ls:og:0"), B("✅ Completed", "ls:cp:0")],
             [B("🔥 Trending", "ls:tr:0"), B("🔎 How to Search", "how")],
             [B("🔔 Following", "fl:menu"), B("🎁 Offers", "of:menu")],
-            [B("🤝 Refer & Earn", "rl:menu"), B("✨ Features", "feat")], [B("ℹ️ About", "about")]]
+            [B("✨ Features", "feat"), B("ℹ️ About", "about")]]
     if K.CFG["premium"]["on"]: rows.insert(1, [B("💎 Premium", "pu:menu")])
     if is_owner: rows.append([B("⚙️ Admin Panel", "adm")])
     return IK(rows)

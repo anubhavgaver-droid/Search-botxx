@@ -16,8 +16,8 @@ CMDS = ["start", "admin", "addlog", "rmlog", "cancel", "addchat", "rmchat", "cha
 HINT = "\n\n" + T("❌ Send /cancel to stop.")
 SF = {"_id": {"$type": "string"}, "name": {"$exists": True}}      # only stories made by this bot
 ADM = IK([[B("➕ Add / Update Story", "add")], [B("📚 Manage Stories", "mng")], [B("🔐 Verification", "vf:menu")],
-          [B("📁 File Settings", "fs:menu")], [B("🧹 Auto Delete", "ad:show")], [B("💎 Premium Menu", "pm:menu")], [B("💰 Story Payments", "sp:menu"), B("🚀 Growth Tools", "gt:menu")], [B("📣 Broadcast", "bc:menu")]])
-Q = {"name": T("📝 What is the story name?"), "total": T("🔢 How many episodes in total?"), "released": T("📡 How many episodes have been released so far?"),
+          [B("📁 File Settings", "fs:menu")], [B("🧹 Auto Delete", "ad:show")], [B("🗂 Topic Database", "tp:menu")], [B("💰 Story Payments", "sp:menu"), B("🚀 Growth Tools", "gt:menu")], [B("📣 Broadcast", "bc:menu")]])
+Q = {"name": T("📝 What is the story name?"), "total": T("🔢 How many episodes does this completed story have in total? (Send 0 if you are not sure)"), "released": T("📡 How many episodes have been released so far?"),
      "desc": T("📖 Send the story description."), "photo": T("🖼 Send the story photo."), "ueps": T("📡 How many episodes have been released so far?"), "utot": T("🎯 How many episodes will this story have in total? Send 0 to hide the progress bar."),
      "bname": T("🔘 What should the button be called? (for example EP 1 to 10)"),
      "files": T("📎 Send / forward all the episode <b>files</b> of this story (any order). When every file is sent, tap ✅ Done."),
@@ -42,7 +42,7 @@ async def go(uid, step):
     elif step == "more": await ask(uid, T("✅ Button saved.") + HINT, IK([[B("➕ Add more button", "more"), B("✅ Done", "done")]]))
     elif step == "files":
         s["d"]["_f"] = []
-        extra = "" if s.get("code") else "\n\n" + T("⏭ <b>Skip</b> = add the files later from the DB channel: write <code>Story Name EP 1 to 10</code> there, send the files, then write <code>done</code>.")
+        extra = "" if s.get("code") else "\n\n" + T("⏭ <b>Skip</b> = add the files later: post them in the story's topic (🗂 Topic Database), or write the story name in the DB channel, send the files, then write <code>done</code>.")
         await ask(uid, Q[step] + extra, ReplyKeyboardMarkup([["✅ Done", "⏭ Skip"], ["❌ Cancel"]] if not s.get("code") else [["✅ Done", "❌ Cancel"]], resize_keyboard=True), html=True)
     elif step == "bname":
         skip = IK([[B("⏭ Skip - I will add files from the index channel", "skipb")]]) if not s.get("code") else None
@@ -94,7 +94,7 @@ async def flow_text(c, m):
         if not d.get("_f"): return await m.reply(T("Send at least one file first."))
         await m.reply(T("⏳ Counting…"), reply_markup=ReplyKeyboardRemove())
         return await finish_files(uid)
-    elif step == "total": d["total"] = int(t); nx = "status"
+    elif step == "total": d["total"] = int(t); nx = "desc"
     elif step == "released": d["released"] = int(t); nx = "desc"
     elif step == "desc": d["desc"] = t; nx = "photo"
     elif step == "bname": d["_b"] = t; nx = "bsrc"
@@ -168,12 +168,12 @@ async def finish_files(uid):
     a, b2, cnt = K.ep_info({"buttons": btns})
     if old:
         done = old["status"] == "completed"
-        await S.update_one({"_id": code}, {"$set": {"buttons": btns, "released": old["released"] if done else max(old["released"], b2), "total": max(old.get("total", 0), b2), "updated": time.time()}})
+        await S.update_one({"_id": code}, {"$set": {"buttons": btns, "released": max(old["released"], b2), "total": K.new_total(old["status"], old.get("total", 0), b2), "updated": time.time()}})
     else:
         code = rid()
-        stt = d.get("status", "ongoing"); tot = max(d.get("total", 0), b2)
+        stt = d.get("status", "ongoing"); tot = K.new_total(stt, d.get("total", 0), b2)
         await S.insert_one({"_id": code, "name": d["name"], "photo": d["photo"], "platform": d.get("platform", ""), "lang": d.get("lang", ""), "desc": d.get("desc", ""),
-                            "status": stt, "buttons": btns, "total": tot, "released": tot if stt == "completed" else max(d.get("released", 0), b2),
+                            "status": stt, "buttons": btns, "total": tot, "released": b2,
                             "views": 0, "created": time.time(), "updated": time.time()})
         await log(f"#new_story\n📖 {d['name']} ({cnt} files)")
     missing = K.ep_gaps(btns)
@@ -252,7 +252,8 @@ async def cb(c, q):
         return await m.edit_text(T("🗑 Story deleted."), reply_markup=IK([[B("⬅️ Manage", "mng")]]))
     if d.startswith("so:") or d.startswith("cp:"):     # status change only: no link asked, parts stay as they are
         k = d[3:]; s = await S.find_one({"_id": k})
-        upd = {"status": "ongoing"} if d.startswith("so:") else {"status": "completed", "released": s["total"]}
+        last = K.ep_info(s)[1]
+        upd = {"status": "ongoing", "total": 0} if d.startswith("so:") else {"status": "completed", "released": last or s["released"], "total": max(s["total"], last)}
         await S.update_one({"_id": k}, {"$set": {**upd, "updated": time.time()}})
         K.touch(k); await q.answer(T("Marked as ongoing") if d.startswith("so:") else T("Marked as completed")); return await story_menu(m, k)
     if d.startswith("rb:"):                                      # "rb:<code>" or "rb:<code>:<page>" (latest parts first, 30 per page)
@@ -286,7 +287,7 @@ async def cb(c, q):
     elif d.startswith("lg:"): sd["lang"] = d[3:]; await go(uid, "name")
     elif d.startswith("stt:"):
         sd["status"] = d[4:]; sd["total"] = sd["released"] = 0
-        await go(uid, "desc")
+        await go(uid, "desc" if d[4:] == "ongoing" else "total")
     elif d == "skipb": await finish(uid)
     elif d == "more": await go(uid, "bname")
     elif d == "done": await finish(uid)

@@ -28,7 +28,8 @@ async def like_cb(c, q):
 # =============================================================== Offers: combos + premium plans
 async def offers_screen():
     combos = [x async for x in K.COMBO.find({"on": True})]
-    plans = CFG["premium"]["plans"] if CFG["premium"]["on"] else []
+    plans = []
+    if not K.paid_mode(): return panel("🎁 Offers", T("Offers are available when stories are sold. Please check again soon.")), IK([[B("⬅️ Back", "home")]])
     if not combos and not plans: return panel("🎁 Offers", T("No offers right now. Please check again soon.")), IK([[B("⬅️ Back", "home")]])
     lines, rows = [], []
     for x in combos:
@@ -110,11 +111,10 @@ async def post_sod():
 async def screen():
     n = await K.COMBO.count_documents({})
     r, g = G()["refer"], G()["sod"]
-    body = T("🤝 Refer & Earn: <b>{a}</b>  ({h}h per friend)\n🌟 Story of the Day: <b>{b}</b>  (at {t}:00 IST)\n🎁 Combo offers: <b>{c}</b>", a=sc("ON" if r["on"] else "OFF"), h=r["hours"], b=sc("ON" if g["on"] else "OFF"), t=g["hour"], c=n)
-    rows = [[B("🤝 Refer - " + ("✅" if r["on"] else "❌"), "gt:rt"), B(f"⏳ Reward: {r['hours']}h", "gt:rh")],
-            [B("🌟 Story of the Day - " + ("✅" if g["on"] else "❌"), "gt:st"), B(f"🕗 Time: {g['hour']}:00", "gt:sh")],
+    body = T("🌟 Story of the Day: <b>{b}</b>  (at {t}:00 IST)\n🎁 Combo offers: <b>{c}</b>", b=sc("ON" if g["on"] else "OFF"), t=g["hour"], c=n)
+    rows = [[B("🌟 Story of the Day - " + ("✅" if g["on"] else "❌"), "gt:st"), B(f"🕗 Time: {g['hour']}:00", "gt:sh")],
             [B("🎁 Combos", "gt:cb"), B("📈 Conversion", "gt:cv")], [B("« Back", "adm2")]]
-    return panel("🚀 Growth Tools", body, T("Combos, weekly premium, referrals and daily posts.")), IK(rows)
+    return panel("🚀 Growth Tools", body, T("Combos, daily story post and sales numbers.")), IK(rows)
 
 async def combos_screen():
     L = [x async for x in K.COMBO.find({})]; rows = []; lines = []

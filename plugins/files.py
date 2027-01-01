@@ -140,7 +140,7 @@ async def deliver(uid, code, idx, batch=None, free=False):
     s = await S.find_one({"_id": code}); b = s["buttons"][idx]; f = CFG["files"]
     if "u" in b:                                   # old link button: still works for stories made earlier
         return await K.bot.send_message(uid, f"🔗 {html.escape(b['t'])}", reply_markup=IK([[B("Open", u=b["u"])]]))
-    if not f["db"]: return await K.bot.send_message(uid, T("❌ The DB channel is not set. Please contact the admin."), parse_mode=H)
+    if not (f["db"] or b.get("c")): return await K.bot.send_message(uid, T("❌ The DB channel is not set. Please contact the admin."), parse_mode=H)
     ids = []
     prem_fwd, prem_keep = await K.perk(uid, "fwd"), await K.perk(uid, "nodel")      # premium perks
     if await K.bought(uid, code): prem_fwd = prem_keep = True                      # a bought story: forwarding allowed, files stay
@@ -157,7 +157,7 @@ async def deliver(uid, code, idx, batch=None, free=False):
         extra = {"reply_markup": {"inline_keyboard": [[{"text": sc("🎬 Stream"), "style": "success",
                  "web_app": {"url": f"{C.BASE_URL}/player?t={tok}&i={play[mid]}"}}]]}} if mid in play else {}
         for _ in range(3):
-            r = await K.tg("copyMessage", chat_id=uid, from_chat_id=f["db"], message_id=mid, protect_content=protect, **extra)
+            r = await K.tg("copyMessage", chat_id=uid, from_chat_id=b.get("c") or f["db"], message_id=mid, protect_content=protect, **extra)
             if r.get("error_code") == 429: await asyncio.sleep(r.get("parameters", {}).get("retry_after", 3) + 1); continue
             break
         if r.get("ok"): ids.append(r["result"]["message_id"])
@@ -196,7 +196,7 @@ async def deliver_all(uid, code, rng=None):
     s = await S.find_one({"_id": code}); f = CFG["files"]
     parts = [i for i, b in enumerate(s["buttons"]) if "f" in b and (rng is None or (b.get("n", i + 1) <= rng[1] and (b.get("e") or b.get("n", i + 1)) >= rng[0]))] if s else []
     if not parts: return await K.bot.send_message(uid, T("📭 No episodes found in this range."), parse_mode=H)
-    if not f["db"]: return await K.bot.send_message(uid, T("❌ The DB channel is not set. Please contact the admin."), parse_mode=H)
+    if not (f["db"] or any(s["buttons"][i].get("c") for i in parts)): return await K.bot.send_message(uid, T("❌ The DB channel is not set. Please contact the admin."), parse_mode=H)
     price = K.story_price(s); gated = blocked = 0
     if price and K.paid_mode() and not await K.bought(uid, code) and not await K.perk(uid, "skipver"):
         gated = 1; parts, blocked = await free_quota(uid, s, parts)
