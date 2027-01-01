@@ -122,15 +122,34 @@ async def payment_watcher():
 # =====================================================================================================
 #  Order, approval
 # =====================================================================================================
+async def item(arg):
+    """what is being bought: a story, a combo ('c:id') or a premium plan ('p:id') -> (pseudo story with name / price, kind)"""
+    if arg.startswith("c:"):
+        x = await K.COMBO.find_one({"_id": arg[2:], "on": True})
+        return ({"_id": arg, "name": "🎁 " + x["name"], "pay": {"on": True, "price": x["price"]}, "combo": x}, "combo") if x else (None, "combo")
+    if arg.startswith("p:"):
+        x = next((p for p in CFG["premium"]["plans"] if p["id"] == arg[2:]), None)
+        return ({"_id": arg, "name": "💎 " + x["name"], "pay": {"on": True, "price": x["price"]}, "plan": x}, "plan") if x and CFG["premium"]["on"] else (None, "plan")
+    return await S.find_one({"_id": arg}), "story"
+
 async def approve(oid, by):
     o = await ORD.find_one_and_update({"_id": oid, "status": {"$in": ["pending", "expired"]}}, {"$set": {"status": "paid", "by": by, "ts": time.time()}})
     if not o: return False
-    await BUY.update_one({"_id": f"{o['uid']}:{o['code']}"}, {"$set": {"uid": o["uid"], "code": o["code"], "amt": o["price"], "at": time.time(), "oid": oid}}, upsert=True)
+    code = o["code"]; kb = None
     if o.get("mid"): K.bg(K.tg("deleteMessage", chat_id=o["uid"], message_id=o["mid"]))
-    try:
-        await K.bot.send_message(o["uid"], panel("🎉 Story Unlocked", T("📖 <b>{n}</b>\n💰 Paid: ₹{a}", n=html.escape(o["name"]), a=money(o["price"])),
-                 T("Yours forever: no verification, forwarding and saving allowed, files are not deleted, and new episodes are included.")),
-                 reply_markup=IK([[B("📖 Open Story", "st:" + o["code"], style="success")]]))
+    if code.startswith("p:"):                                              # a premium plan
+        x = next((p for p in CFG["premium"]["plans"] if p["id"] == code[2:]), None)
+        until = await K.grant(o["uid"], (x["days"] if x else 7) * 86400)
+        title, body, foot = "💎 Premium Activated", T("💎 <b>{n}</b>\n💰 Paid: ₹{a}\n⏳ Till: {u}", n=html.escape(o["name"]), a=money(o["price"]), u=K.fmt_ist(until)), T("No verification, forwarding allowed and your files are kept.")
+    elif code.startswith("c:"):                                            # a combo: every story inside is unlocked for good
+        x = await K.COMBO.find_one({"_id": code[2:]}) or {"codes": []}
+        for sc_ in x["codes"]: await BUY.update_one({"_id": f"{o['uid']}:{sc_}"}, {"$set": {"uid": o["uid"], "code": sc_, "amt": round(o["price"] / max(1, len(x["codes"])), 2), "at": time.time(), "oid": oid}}, upsert=True)
+        title, body, foot = "🎉 Combo Unlocked", T("🎁 <b>{n}</b>\n📚 {c} stories\n💰 Paid: ₹{a}", n=html.escape(o["name"]), c=len(x["codes"]), a=money(o["price"])), T("All of them are yours forever, new episodes included.")
+    else:
+        await BUY.update_one({"_id": f"{o['uid']}:{code}"}, {"$set": {"uid": o["uid"], "code": code, "amt": o["price"], "at": time.time(), "oid": oid}}, upsert=True)
+        title, body, foot = "🎉 Story Unlocked", T("📖 <b>{n}</b>\n💰 Paid: ₹{a}", n=html.escape(o["name"]), a=money(o["price"])), T("Yours forever: no verification, forwarding and saving allowed, files are not deleted, and new episodes are included.")
+        kb = IK([[B("📖 Open Story", "st:" + code, style="success")]])
+    try: await K.bot.send_message(o["uid"], panel(title, body, foot), reply_markup=kb)
     except Exception: pass
     await K.log(f"#story_payment\n👤 {o['uid']}\n📖 {o['name']}\n💰 ₹{money(o['price'])} (paid ₹{money(o['amt'])})\n✅ {by}")
     return True
@@ -163,9 +182,9 @@ def pay_kb(o, auto):
 async def start_buy(uid, arg):
     """opens the payment screen (QR) in the user's chat; returns an error text, or None when it worked"""
     cfg = SP()
-    s = await S.find_one({"_id": arg}); pay = (s or {}).get("pay") or {}
-    if not (s and cfg["on"] and pay.get("on") and pay.get("price")): return (T("This story is not for sale right now."))
-    if await K.bought(uid, arg): return (T("✅ You already own this story. Just tap Get Episodes."))
+    s, kind = await item(arg); pay = (s or {}).get("pay") or {}
+    if not (s and cfg["on"] and pay.get("on") and pay.get("price")): return (T("This is not for sale right now."))
+    if kind == "story" and await K.bought(uid, arg): return (T("✅ You already own this story. Just tap Get Episodes."))
     if not (cfg["upi"] or cfg["imap"]["on"]): return (T("Payments are not set up yet. Please contact the admin."))
     auto = bool(cfg["imap"]["on"] and cfg["imap"]["email"] and cfg["imap"]["pw"])
     o, fresh = await new_order(uid, arg, s)
@@ -175,7 +194,7 @@ async def start_buy(uid, arg):
     foot = (T("1️⃣ Scan the QR or pay with any UPI app.\n2️⃣ Pay the <b>exact amount</b> shown.\n3️⃣ Tap <b>I Have Paid</b>. It is verified automatically in a minute.") if auto
             else T("1️⃣ Scan the QR and pay the exact amount.\n2️⃣ Tap <b>Send Screenshot</b>.\n3️⃣ The story unlocks after the admin approves."))
     foot += T("\n⏳ Pay within {m} minutes.", m=cfg["imap"]["expire_m"])
-    txt = panel("💳 Buy Story", body, foot)
+    txt = panel({"story": "💳 Buy Story", "combo": "🎁 Buy Combo", "plan": "💎 Buy Premium"}[kind], body, foot)
     if o.get("mid"): K.bg(K.tg("deleteMessage", chat_id=uid, message_id=o["mid"]))
     png = qr_png(link) if cfg["upi"] else None
     try: m = await (K.bot.send_photo(uid, png, caption=txt, reply_markup=pay_kb(o, auto)) if png else K.bot.send_message(uid, txt, reply_markup=pay_kb(o, auto)))

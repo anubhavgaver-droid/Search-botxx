@@ -31,4 +31,4 @@ async def cb(c, q):
     if src == "n":                                   # from an alert message: keep it, just flip the second button
         rows = [[B("📖 Open Story", "st:" + code, style="success")], [B("🔕 Unfollow", f"uf:{code}:n", style="danger") if on else B("🔔 Follow Again", f"fo:{code}:n", style="primary")]]
         return await q.message.edit_reply_markup(IK(rows))
-    await q.message.edit_reply_markup(K.story_kb(s, on))
+    await q.message.edit_reply_markup(await K.card_kb(s, uid, on))

@@ -186,7 +186,7 @@ async def free_quota(uid, s, parts):
         if k in got: ok.append(i)
         elif len(got) < limit: got.add(k); ok.append(i)
         else: blocked += 1
-    await K.FREEG.update_one({"_id": key}, {"$set": {"got": sorted(got), "uid": uid, "code": s["_id"]}}, upsert=True)
+    await K.FREEG.update_one({"_id": key}, {"$set": {"got": sorted(got), "uid": uid, "code": s["_id"], **({"hit": True} if blocked else {})}}, upsert=True)
     return ok, blocked
 
 async def deliver_all(uid, code, rng=None):
@@ -215,15 +215,17 @@ async def deliver_all(uid, code, rng=None):
         if gated: protect, ttl = True, CFG["spay"].get("free_ttl_s", 300)
         n0 = await K.bot.send_message(uid, T("📦 Sending <b>{n}</b> episodes in order. Please wait…", n=len(parts)), parse_mode=H,
                                       reply_markup=IK([[B("⏹ Stop Delivery", f"sx:{uid}", style="danger")]]) if len(parts) > 1 else None)
-        allids, sent = [n0.id], 0
+        allids, sent, sent_ids = [n0.id], 0, []
         for i in parts:
             if uid in STOP: break
             got = []
             try: await deliver(uid, code, i, got, free=bool(gated))
             except Exception: logging.exception("deliver_all part")
             allids += got; sent += 1 if got else 0
+            if got: sent_ids.append(s["buttons"][i].get("e") or s["buttons"][i].get("n", i + 1))
             await asyncio.sleep(0.35)
         stopped = uid in STOP
+        if sent_ids: await K.PROG.update_one({"_id": f"{uid}:{code}"}, {"$max": {"last": max(sent_ids)}, "$set": {"uid": uid, "code": code, "at": time.time()}}, upsert=True)      # "Continue" starts after this
         try: await n0.edit_reply_markup(None)
         except Exception: pass
         await K.ST.update_one({"_id": K.today()}, {"$inc": {"opens": 1}}, upsert=True)

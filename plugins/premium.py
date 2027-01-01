@@ -174,7 +174,8 @@ async def user_screen(uid):
     txt = (f"<b>{sc('💎 Premium')}</b>\n\n{bq(T('📌 Status: ') + status)}\n\n"
            f"{bq('<b>' + sc('✨ What you get') + '</b>' + chr(10) + html.escape(p['details']), True)}\n\n"
            + (f"{bq(plans)}\n\n" + T("Choose a plan below 👇") if plans else T("Plans will be announced soon.")))
-    rows = [[B(f"💎 {x['name']} • {x['days']}d • ₹{money(x['price'])}", "pu:buy:" + x["id"], raw=True)] for x in p["plans"]]
+    auto = bool(K.CFG["spay"]["on"] and K.CFG["spay"]["upi"] and K.CFG["spay"]["imap"]["on"] and K.CFG["spay"]["imap"]["email"] and K.CFG["spay"]["imap"]["pw"])      # Gmail auto-verify ready
+    rows = [[B(f"💎 {x['name']} • {x['days']}d • ₹{money(x['price'])}", ("bs:p:" if auto else "pu:buy:") + x["id"], raw=True)] for x in p["plans"]]
     return txt, IK(rows + [BACK("home", "⬅️ Back")])
 
 async def swap(q, txt, kb):

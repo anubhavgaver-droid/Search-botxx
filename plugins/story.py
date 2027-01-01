@@ -9,15 +9,16 @@ from plugins.notify import open_picker
 from plugins.verify import admin_input, ADMIN_STEPS
 from plugins.premium import pm_input, pm_media, PM_STEPS
 from plugins.storypay import sp_input, SP_STEPS
+from plugins.growth import gt_input, GT_STEPS
 from plugins.broadcast import bc_capture, BC_STEPS
 
 CMDS = ["start", "admin", "addlog", "rmlog", "cancel", "addchat", "rmchat", "chats", "autodel", "setdb", "autorefresh", "premium", "broadcast", "following"]
 HINT = "\n\n" + T("❌ Send /cancel to stop.")
 SF = {"_id": {"$type": "string"}, "name": {"$exists": True}}      # only stories made by this bot
 ADM = IK([[B("➕ Add / Update Story", "add")], [B("📚 Manage Stories", "mng")], [B("🔐 Verification", "vf:menu")],
-          [B("📁 File Settings", "fs:menu")], [B("🧹 Auto Delete", "ad:show")], [B("💎 Premium Menu", "pm:menu")], [B("💰 Story Payments", "sp:menu")], [B("📣 Broadcast", "bc:menu")]])
+          [B("📁 File Settings", "fs:menu")], [B("🧹 Auto Delete", "ad:show")], [B("💎 Premium Menu", "pm:menu")], [B("💰 Story Payments", "sp:menu"), B("🚀 Growth Tools", "gt:menu")], [B("📣 Broadcast", "bc:menu")]])
 Q = {"name": T("📝 What is the story name?"), "total": T("🔢 How many episodes in total?"), "released": T("📡 How many episodes have been released so far?"),
-     "desc": T("📖 Send the story description."), "photo": T("🖼 Send the story photo."), "ueps": T("📡 How many episodes have been released so far?"),
+     "desc": T("📖 Send the story description."), "photo": T("🖼 Send the story photo."), "ueps": T("📡 How many episodes have been released so far?"), "utot": T("🎯 How many episodes will this story have in total? Send 0 to hide the progress bar."),
      "bname": T("🔘 What should the button be called? (for example EP 1 to 10)"),
      "files": T("📎 Send / forward all the episode <b>files</b> of this story (any order). When every file is sent, tap ✅ Done."),
      "bsrc": T("📎 Send the <b>file(s)</b> for this button (one or many), then tap ✅ Done.")}
@@ -65,8 +66,12 @@ async def flow_text(c, m):
     if step in ADMIN_STEPS: return await admin_input(m, s)
     if step in PM_STEPS: return await pm_input(m, s)
     if step in SP_STEPS: return await sp_input(m, s)
+    if step in GT_STEPS: return await gt_input(m, s)
     if step in BC_STEPS: return await bc_capture(m, s)
-    if step in ("total", "released", "ueps") and not t.isdigit(): return await m.reply(T("❌ Please send a number."))
+    if step in ("total", "released", "ueps", "utot") and not t.isdigit(): return await m.reply(T("❌ Please send a number."))
+    if step == "utot":                                       # planned total: the card shows a progress bar while it is above the released count
+        await S.update_one({"_id": code}, {"$set": {"total": int(t), "updated": time.time()}}); K.touch(code); bust()
+        return await fin(uid, T("✅ Total episodes saved."), code)
     if step == "ueps":
         x = await S.find_one({"_id": code}); n = int(t)
         await S.update_one({"_id": code}, {"$set": {"released": n, "total": max(n, x["total"]), "updated": time.time()}})
@@ -178,7 +183,10 @@ async def finish_files(uid):
     if missing: lines.append(T("⚠️ Missing numbers: {m}", m=", ".join(map(str, missing)) + (" …" if len(missing) == 20 else "")))
     K.touch(code); bust()
     await K.bot.send_message(uid, panel("✅ " + (T("Story Updated") if old else T("Story Saved")), "\n".join(lines)), parse_mode=ParseMode.HTML, reply_markup=IK([[B("⬅️ Story Menu", "m:" + code)]]))
-    if old and fresh: K.bg(K.notify_followers(code, [fresh[0] if len(fresh) == 1 else f"{fresh[0]} … {fresh[-1]}"]))
+    if fresh:
+        lab = fresh[0] if len(fresh) == 1 else f"{fresh[0]} … {fresh[-1]}"
+        await S.update_one({"_id": code}, {"$set": {"new_at": time.time(), "new_label": lab}})
+        if old: K.bg(K.notify_followers(code, [lab], (min(a for a, z in spans), max(z for a, z in spans))))
     await open_picker(uid, code, "update" if old else "new")
 
 
@@ -209,7 +217,7 @@ async def story_menu(m, code):
     if not s: return await m.edit_text(T("❌ Story not found."), reply_markup=IK([[B("⬅️ Back", "mng")]]))
     stt = B("🔄 Mark Ongoing", "so:" + code) if s["status"] == "completed" else B("✅ Mark Complete", "cp:" + code)
     kb = IK([[B("➕ Add Files", "ab:" + code), B("➖ Remove Episode", "rb:" + code)],
-             [stt],
+             [stt, B("🎯 Total Episodes", "ut:" + code)],
              [B("📎 Share Links", "lk:" + code), B("📢 Send Notification", "nf:" + code)],
              [B("💰 Payment", "sp:m:" + code), B("🔄 Refresh Posts", "rf:" + code)],
              [B("🧹 Clear All Episodes", "ce:" + code), B("🗑 Delete Story", "del:" + code)], [B("⬅️ Back", "mng")]])
@@ -217,7 +225,7 @@ async def story_menu(m, code):
     info = T("📊 Status: {st}\n🎞 Episodes: EP {a} to EP {z}\n📁 Files: {b}\n📌 Posts: {p}", st=sc(s["status"].title()), a=a, z=z, b=n, p=len(s.get("posts", [])))
     await m.edit_text(f"📖 <b>{html.escape(s['name'])}</b>\n\n{bq(info)}", reply_markup=kb)
 
-@Client.on_callback_query(filters.regex(r"^(adm|add|mng|m:|lk:|del:|dy:|ab:|ce:|cy:|rb:|rbx:|cp:|so:|ue:|pf:|lg:|stt:|skipb$|more$|done$)"))
+@Client.on_callback_query(filters.regex(r"^(adm|add|mng|m:|lk:|del:|dy:|ab:|ut:|ce:|cy:|rb:|rbx:|cp:|so:|ue:|pf:|lg:|stt:|skipb$|more$|done$)"))
 async def cb(c, q):
     uid, d, m = q.from_user.id, q.data, q.message
     if uid != C.OWNER_ID: return await q.answer(T("Admin only"), show_alert=True)
@@ -266,6 +274,8 @@ async def cb(c, q):
     if d.startswith("cy:"):
         await S.update_one({"_id": d[3:]}, {"$set": {"buttons": [], "released": 0, "updated": time.time()}}); K.touch(d[3:]); bust()
         await q.answer(T("Cleared")); return await story_menu(m, d[3:])
+    if d.startswith("ut:"):
+        st[uid] = {"d": {"buttons": []}, "code": d[3:]}; return await go(uid, "utot")
     if d.startswith("ue:"):
         st[uid] = {"d": {"buttons": []}, "code": d[3:]}; return await go(uid, "ueps")
     if d.startswith("ab:"):

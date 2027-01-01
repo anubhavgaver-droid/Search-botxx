@@ -74,7 +74,10 @@ async def finish(end_id):
     rel = max(s["released"], top) if s["status"] != "completed" else s["released"]
     await S.update_one({"_id": s["_id"]}, {"$set": {"buttons": s["buttons"], "released": rel, "total": max(s["total"], rel, top), "updated": time.time()}})
     K.bust(); K.touch(s["_id"])
-    if new_part: K.bg(K.notify_followers(s["_id"], [new_part[0] if len(new_part) == 1 else f"{new_part[0]} … {new_part[-1]}"]))    # followers get a DM
+    if new_part:
+        lab = new_part[0] if len(new_part) == 1 else f"{new_part[0]} … {new_part[-1]}"
+        await S.update_one({"_id": s["_id"]}, {"$set": {"new_at": time.time(), "new_label": lab}})                       # the "New" badge on the card
+        K.bg(K.notify_followers(s["_id"], [lab], (min(a for a, z in spans), max(z for a, z in spans))))               # followers get a DM with a Play button
     a, z, cnt = K.ep_info(s); gaps = K.ep_gaps(s["buttons"]); nf = sum(1 for p in parsed if p is None)
     first = next((f for f in files if f in by), None)
     lines = [T("📁 Files read in the channel: <b>{n}</b>", n=len(files)), T("🎞 Total files in the story: <b>{n}</b>", n=cnt),
@@ -85,7 +88,7 @@ async def finish(end_id):
     if not ok: lines.append(T("⚠️ Some of the channel could not be read. Write <code>done</code> again if the count looks short."))
     if gaps: lines.append(T("⚠️ Missing numbers: {m}", m=", ".join(map(str, gaps)) + (" …" if len(gaps) == 20 else "")))
     await tell(panel("✅ " + s["name"][:40], "\n".join(lines)), s["_id"])
-    try: await K.bot.send_photo(C.OWNER_ID, s["photo"], caption=K.cap(s), reply_markup=K.story_kb(s, False))          # the story card as users see it now
+    try: await K.bot.send_photo(C.OWNER_ID, s["photo"], caption=K.cap(await S.find_one({"_id": s["_id"]}), await K.FOL.count_documents({"code": s["_id"]})), reply_markup=K.story_kb(s, False))          # the story card as users see it now
     except Exception: pass
 
 @Client.on_message(filters.channel & dbchat & filters.text)

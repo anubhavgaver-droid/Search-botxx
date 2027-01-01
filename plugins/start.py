@@ -18,7 +18,8 @@ def home_kb(is_owner):
     rows = [[B("📱 Open Story Bot", w=f"{C.BASE_URL}/app")],
             [B("🔄 Ongoing", "ls:og:0"), B("✅ Completed", "ls:cp:0")],
             [B("🔥 Trending", "ls:tr:0"), B("🔎 How to Search", "how")],
-            [B("🔔 Following", "fl:menu"), B("✨ Features", "feat")], [B("ℹ️ About", "about")]]
+            [B("🔔 Following", "fl:menu"), B("🎁 Offers", "of:menu")],
+            [B("🤝 Refer & Earn", "rl:menu"), B("✨ Features", "feat")], [B("ℹ️ About", "about")]]
     if K.CFG["premium"]["on"]: rows.insert(1, [B("💎 Premium", "pu:menu")])
     if is_owner: rows.append([B("⚙️ Admin Panel", "adm")])
     return IK(rows)
@@ -47,9 +48,13 @@ async def register(u):
 async def start(c, m):
     u = m.from_user; st.pop(u.id, None); sr.pop(u.id, None); K.KB.pop(u.id, None); K.PENDING.pop(u.id, None); K.PW.pop(u.id, None)
     K.bg(U.update_one({"_id": u.id}, {"$unset": {"bl": ""}}))      # the user is back: broadcasts may reach them again
-    if await register(u):
+    new_user = await register(u)
+    if new_user:
         await log(f"#new_user\n👤 {u.first_name} ({u.id}){' @' + u.username if u.username else ''}")
     arg = m.command[1] if len(m.command) > 1 else ""
+    if new_user and arg.startswith("r_"):                   # joined with a friend's link: the friend earns Premium hours
+        from plugins.growth import reward_referrer
+        K.bg(reward_referrer(u, arg[2:]))
     try:
         if arg.startswith("vf_"):
             _, tok, sk = arg.split("_"); return await on_verify(u.id, tok, sk)
@@ -60,6 +65,9 @@ async def start(c, m):
         if arg == "premium":                           # "Get Premium" from the Mini App profile
             from plugins.premium import user_screen
             txt, kb = await user_screen(u.id); return await m.reply(txt, reply_markup=kb)
+        if arg.startswith("gx_"):                      # "Play EP 25" from a follower alert: code_first-last
+            from plugins.files import FULL
+            _, code, r_ = arg.split("_", 2); a_, b_ = map(int, r_.split("-")); return await request(u.id, code, FULL, rng=(a_, b_))
         if arg.startswith(("ga_", "gr_")):             # "Send All" / "Select Range" from the Mini App
             from plugins.files import FULL
             from plugins.episodes import range_menu
