@@ -28,14 +28,14 @@ CFG = {"autodel": 86400,        # SECONDS after which search results are deleted
        #   gaps    = seconds of free access after step 1 and after step 2, before the next step is asked (0 = ask at once)
        #   valid_s = seconds of free access after the LAST step
        "files": {"db": 0, "protect": False, "ttl_s": 1800},   # DB/index channel id, protect content, delete-after SECONDS (0 = never)
-       "premium": {"on": True, "plans": [], "upi": "", "qr": "",          # plans: [{"id","name","days","price"}]
+       "premium": {"on": False, "plans": [], "upi": "", "qr": "",          # plans: [{"id","name","days","price"}]
                    "remind": True,
                    "details": "⏭ No verification links, ever\n📤 Forwarding and saving allowed\n♾ Files stay in your chat (no auto-delete)\n🎬 Streaming player with speed control and sleep timer",
                    "perks": {"skipver": True, "fwd": True, "nodel": False, "stream": True}},
        "spay": {"on": True, "upi": "", "name": "",            # per-story one-time payment (own UPI, separate from Premium)
-                "paid_mode": False, "free_n": 2, "free_ttl_s": 300,      # verification OFF + paid mode ON: N free episodes per story, then buy
+                "paid_mode": False, "free_n": 5, "free_ttl_s": 300,      # verification OFF + paid mode ON: N free episodes per story, then buy
                 "imap": {"on": False, "email": "", "pw": "", "sender": "", "unique": True, "expire_m": 10}},      # expire_m = minutes after the order in which the payment mail is accepted
-       "growth": {"refer": {"on": True, "hours": 12, "max": 30}, "sod": {"on": False, "hour": 20, "last": "", "code": ""}},     # refer & earn, story of the day
+       "growth": {"refer": {"on": False, "hours": 12, "max": 30}, "sod": {"on": False, "hour": 20, "last": "", "code": ""}},     # refer & earn, story of the day
        "autorefresh": True}                                  # edit old group/channel posts when a story changes
 
 async def save_cfg(key): await SET.update_one({"_id": key}, {"$set": {"v": CFG[key]}}, upsert=True)
@@ -156,14 +156,18 @@ def merge_eps(buttons, items):
     have = {(b.get("n"), b.get("e") or b.get("n")): b for b in buttons if "f" in b and b.get("n") is not None}
     others = [b for b in buttons if not ("f" in b and b.get("n") is not None)]
     touched, replaced, fresh = set(), 0, []
-    for a, z, fid in items:
-        k = (a, z); b = have.get(k)
+    for a, z, fid, *sr in items:
+        src = sr[0] if sr else None; k = (a, z); b = have.get(k)
         if b is None:
             b = have[k] = {"t": ep_label(a, z), "n": a, "f": [fid]}
             if z > a: b["e"] = z
+            if src: b["c"] = src
             fresh.append(b["t"]); touched.add(k)
         elif k in touched: b["f"] = sorted(set(b["f"]) | {fid})        # two files for the same episode: both are sent
-        else: b["f"] = [fid]; touched.add(k); replaced += 1
+        else:
+            b["f"] = [fid]; touched.add(k); replaced += 1
+            if src: b["c"] = src
+            else: b.pop("c", None)
     return others + sorted(have.values(), key=lambda b: (b.get("n", 0), b.get("e") or b.get("n", 0))), replaced, fresh
 
 def ep_gaps(buttons, cap=20):
@@ -192,18 +196,18 @@ def cap(s, followers=0):
     badges = [T("✅ Completed") if done else T("🔥 Ongoing")]
     if s.get("new_at") and s.get("new_label") and time.time() - s["new_at"] < 3 * 86400: badges.append(T("🆕 New: {l} · {t}", l=h(s["new_label"]), t=ago(s["new_at"])))
     out = [f"🎧 <b>{h(s['name'])}</b>", "  •  ".join(badges)]
-    r, t = s.get("released", 0), s.get("total", 0)
-    if not done and t > r > 0:
+    t = s.get("total", 0); r = b if n else s.get("released", 0)
+    if done and t > r > 0:
         k = max(1, round(10 * r / t)); out.append("▰" * k + "▱" * (10 - k) + f"  {r}/{t}")
     stats = [f"👁 {compact(s.get('views', 0))}", f"❤️ {compact(s.get('likes', 0))}", f"🔔 {compact(followers)}"]
     if s.get("platform"): stats.append("📺 " + h(s["platform"]))
     if s.get("lang"): stats.append("🌐 " + h(s["lang"]))
     out.append("  ".join(stats))
     L = []
-    if n: L.append(T("🎞 <b>Episodes:</b> EP {a} to EP {b}  ({n} files)", a=a, b=b, n=n))
+    if n: L.append(T("🎞 <b>Episodes:</b> EP {a} to EP {b}  ({n} files)", a=a, b=b, n=n) + ("  ·  ∞" if not done else (f"  ·  {t}" if t > b else "")))
     elif t: L.append(T("🎞 <b>Episodes:</b> {r}/{t}", r=r, t=t))
     pr = story_price(s)
-    if pr:
+    if pr and paid_mode():
         L.append(T("🎁 <b>First {n} free</b> · Full story ₹{p}", n=free_limit(s), p=f"{pr:g}") if paid_mode() else T("💳 <b>Full story unlock:</b> ₹{p}", p=f"{pr:g}"))
     txt = "\n".join(out) + ("\n\n" + bq("\n".join(L)) if L else "")
     d = s.get("desc") or ""; d = d if len(d) < 600 else d[:600] + "…"
@@ -219,7 +223,7 @@ def story_kb(s, following=False, cont=None, owned=False, liked=False):
         if cont: rows.append([B(f"↩️ Continue EP {cont[0]}", f"gx:{code}:{cont[0]}-{cont[1]}", style="primary")])
         rows.append([B(f"📦 Send All ({len(bs)})", "ga:" + code, style="success"), B("🎯 Select Range", "gr:" + code, style="primary")])
     pr = story_price(s)
-    if pr and not owned: rows.append([B(f"🔓 Unlock Full Story ₹{pr:g}", "bs:" + code, style="success")])
+    if pr and not owned and paid_mode(): rows.append([B(f"🔓 Unlock Full Story ₹{pr:g}", "bs:" + code, style="success")])
     rows.append([B("🔕 Unfollow" if following else "🔔 Follow", ("uf:" if following else "fo:") + code, style="danger" if following else "primary"),
                  B("💔 Unlike" if liked else "❤️ Like", "lv:" + code), B("📱 Mini App", w=f"{C.BASE_URL}/app?s={code}", style="primary")])
     return IK(rows)
@@ -342,8 +346,6 @@ async def init():
     await BUY.create_index("uid")
     for k, d in {"skipver": True, "fwd": True, "nodel": False, "stream": True}.items(): CFG["premium"]["perks"].setdefault(k, d)
     await U.create_index("pu"); await FOL.create_index("code"); await FOL.create_index("uid")
-    if not CFG["premium"]["plans"]:                            # a ready weekly plan: the admin can edit its price in the Premium menu
-        CFG["premium"]["plans"].append({"id": rid(), "name": "Weekly Premium", "days": 7, "price": 29}); await save_cfg("premium")
     v, f = CFG["verify"], CFG["files"]                  # old settings stored hours / minutes: convert once
     if "hours" in v: v["valid_s"] = int(v.pop("hours") * 3600)
     if "ttl" in f: f["ttl_s"] = int(f.pop("ttl") * 60)
@@ -423,13 +425,17 @@ def verify_active():
 
 def paid_mode():
     """verification OFF + paid mode ON: priced stories give a few free episodes, the rest needs a purchase"""
-    return bool(CFG["spay"]["on"] and CFG["spay"].get("paid_mode") and not verify_active())
+    return bool(CFG["spay"]["on"] and not verify_active())      # exactly two modes: verification ON -> verification, OFF -> a few free episodes, then buy the story
 
 def story_price(s):
     p = s.get("pay") or {}; return float(p["price"]) if CFG["spay"]["on"] and p.get("on") and p.get("price") else 0.0
 
 def free_limit(s):
     p = s.get("pay") or {}; return int(p["free"]) if p.get("free") is not None else int(CFG["spay"].get("free_n", 2))
+
+def new_total(status, old, last):
+    """ongoing = endless (total stays 0, shown as ∞); completed = the typed total, at least the last episode"""
+    return max(old, last) if status == "completed" else 0
 
 async def bought(uid, code):
     """True when this user paid for this story (unlocked forever, new episodes included)"""
