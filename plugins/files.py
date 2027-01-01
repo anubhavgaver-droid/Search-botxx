@@ -1,4 +1,4 @@
-import asyncio, datetime, html, json, logging, time
+import aiohttp, asyncio, datetime, html, json, logging, time
 from pyrogram import Client, filters
 from pyrogram.enums import ParseMode
 import config as C, core as K
@@ -13,20 +13,34 @@ def kind_of(s): return "verify"      # ONE verification setup for every story (o
 def sfx(kind): return "" if kind == "verify" else "2"                                # user fields: vuntil / vuntil2 ...
 
 # ---------------- shortener ----------------
+LAST = {"err": ""}          # why the last shorten() failed (shown in the admin Test button)
+_UA = {"User-Agent": "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36", "Accept": "application/json, text/plain, */*"}
+
+async def _get(url, params, total):
+    """browser-like request (many shorteners stall plain bot clients)"""
+    async with aiohttp.ClientSession(headers=_UA) as ses:
+        async with ses.get(url, params=params, timeout=aiohttp.ClientTimeout(total=total), allow_redirects=True) as r:
+            return r.status, await r.text()
+
 async def shorten(url, v=None):
     v = v or CFG["verify"]; dom = v["domain"].replace("https://", "").replace("http://", "").strip("/")
-    try: txt = await K.http_get(f"https://{dom}/api", {"api": v["key"], "url": url})
-    except Exception: logging.exception("shorten"); return None
-    try:
-        j = json.loads(txt)
-        if isinstance(j, dict):
-            if str(j.get("status", "success")).lower() in ("error", "fail", "failed"): return None
-            for k in ("shortenedUrl", "shortened_url", "short_url", "shortUrl", "result_url"):
-                if j.get(k): return str(j[k])
-            return None
-    except ValueError: pass
-    t = txt.strip()
-    return t if t.startswith("http") else None
+    for total in (20, 30):                                   # two tries: a slow shortener often answers the second time
+        try: status, txt = await _get(f"https://{dom}/api", {"api": v["key"], "url": url}, total)
+        except asyncio.TimeoutError: LAST["err"] = T("Timeout: the shortener did not answer in {n} seconds. It is slow, down, or blocks the bot server.", n=total); continue
+        except Exception as e: LAST["err"] = f"{type(e).__name__}: {e}"[:160]; continue
+        if status >= 400: LAST["err"] = f"HTTP {status}: {txt.strip()[:120]}"; continue
+        try:
+            j = json.loads(txt)
+            if isinstance(j, dict):
+                if str(j.get("status", "success")).lower() in ("error", "fail", "failed"): LAST["err"] = T("The shortener said: {m}", m=str(j.get("message") or j)[:150]); return None
+                for k in ("shortenedUrl", "shortened_url", "short_url", "shortUrl", "result_url"):
+                    if j.get(k): LAST["err"] = ""; return str(j[k])
+                LAST["err"] = T("Unknown answer: {m}", m=txt.strip()[:150]); return None
+        except ValueError: pass
+        t = txt.strip()
+        if t.startswith("http"): LAST["err"] = ""; return t
+        LAST["err"] = T("Unknown answer: {m}", m=t[:150]); return None
+    logging.warning("shorten failed: %s", LAST["err"]); return None
 
 # ---------------- verification ----------------
 # Steps are asked ONE AT A TIME. After step k the user is free for gaps[k-1] seconds (India time shown),

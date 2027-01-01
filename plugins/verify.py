@@ -3,7 +3,7 @@ from pyrogram.enums import ParseMode
 import config as C, core as K
 from core import B, IK, CFG, owner, st
 from ui import T, bq, panel, sc
-from plugins.files import shorten
+from plugins.files import shorten, LAST
 
 H = ParseMode.HTML
 AK = {"k": "verify"}                      # which setup the admin is editing: "verify" = ongoing stories, "verify2" = completed stories
@@ -183,7 +183,7 @@ async def cb(c, q):
     if d == "vf:test":
         if not (v["domain"] and v["key"]): return await q.answer(T("Set the domain and API key first"), show_alert=True)
         await q.answer(T("Testing…")); r = await shorten(C.BASE_URL + "/", v)
-        return await m.reply(T("🧪 Test result: {r}", r=r) if r else T("❌ Could not create a link. Check the domain and API key."), **K.NOPREV)
+        return await m.reply(T("🧪 Test result: {r}", r=r) if r else T("❌ Could not create a link. Check the domain and API key.") + ("\n\n" + T("Reason: {r}", r=html.escape(LAST["err"])) if LAST["err"] else ""), **K.NOPREV)
     if d == "vf:tut":
         return await edit(panel("📖 Tutorial Link", T("Current: <code>{t}</code>", t=v["tut"] or sc("not set")), T("Users see this link under the 'How to verify' button.")),
                           IK([[B("Set Tutorial Link", "vf:tset")], [B("Remove", "vf:trm")], BACK("vf:menu")]))
