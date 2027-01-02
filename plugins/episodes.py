@@ -17,9 +17,9 @@ async def _story(code):
 async def range_menu(target, code, page=0, edit=False, card=False):
     """card = True: only the buttons under the story card change, the card itself stays"""
     s = await _story(code)
-    if not s or not ep_info(s)[2]:
+    if not s or not ep_info(K.public(s))[2]:
         return await (K.bot.send_message(target, T("📭 No parts are available for this story yet.")) if isinstance(target, int) else target.reply(T("📭 No parts are available for this story yet.")))
-    a, b, n = ep_info(s); starts = list(range(a, b + 1, CHUNK)); pages = (len(starts) + PER_PAGE - 1) // PER_PAGE
+    a, b, n = ep_info(K.public(s)); starts = list(range(a, b + 1, CHUNK)); pages = (len(starts) + PER_PAGE - 1) // PER_PAGE
     page = max(0, min(page, pages - 1)); cur = starts[page * PER_PAGE:(page + 1) * PER_PAGE]
     rows, row = [], []
     for x in cur:
@@ -32,7 +32,7 @@ async def range_menu(target, code, page=0, edit=False, card=False):
     rows.append([B("✍️ Type My Range", "gc:" + code, style="primary")]); rows.append([B("📦 Send All", "ga:" + code, style="success")])
     rows.append([B("⬅️ Back", "gb:" + code + c)] + ([] if card else [B("❌ Close", "gz:x", style="danger")]))
     if card: return await K.tg("editMessageReplyMarkup", chat_id=target.chat.id, message_id=target.id, reply_markup=K._markup(IK(rows)))
-    txt = panel("🎯 " + s["name"][:40], T("🎞 Episodes available: <b>{a}</b> to <b>{b}</b>  ({n} files)", a=a, b=b, n=n), T("Pick a range 👇"))
+    txt = panel("🎯 " + s["name"][:40], T("🎞 Total episodes: <b>{n}</b>", n=K.ep_count(s["buttons"])), T("Pick a range 👇"))
     if isinstance(target, int): return await K.bot.send_message(target, txt, parse_mode=ParseMode.HTML, reply_markup=IK(rows))      # from a group: the menu goes to the user's private chat
     return await (target.edit_text(txt, reply_markup=IK(rows)) if edit else target.reply(txt, reply_markup=IK(rows)))
 
@@ -49,7 +49,7 @@ async def cb(c, q):
         a, b, n = ep_info(s); await q.answer()
         if len(p) > 2 and q.message:                          # on the story card: put the two buttons back
             return await K.tg("editMessageReplyMarkup", chat_id=q.message.chat.id, message_id=q.message.id, reply_markup=K._markup(K.story_kb(s)))
-        return await q.message.edit_text(panel("📖 " + s["name"][:50], T("🎞 Episodes: <b>{a}</b> to <b>{b}</b>  ({n} files)", a=a, b=b, n=n), T("Choose 👇")),
+        return await q.message.edit_text(panel("📖 " + s["name"][:50], T("🎞 Total episodes: <b>{n}</b>", n=K.ep_count(s["buttons"])), T("Choose 👇")),
                                          reply_markup=IK([[B(f"📦 Send All ({n})", "ga:" + code, style="success")], [B("🎯 Select Range", "gr:" + code, style="primary")], [B("❌ Close", "gz:x", style="danger")]]))
     if q.message and q.message.chat and q.message.chat.type not in (ChatType.PRIVATE, ChatType.BOT) and act in ("ga", "gr"):
         # tapped in a GROUP: everybody keeps seeing only the search card; the files / the range menu go to this user's private chat

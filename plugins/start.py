@@ -72,6 +72,9 @@ async def start(c, m):
             from plugins.files import FULL
             from plugins.episodes import range_menu
             return await (request(u.id, arg[3:], FULL) if arg.startswith("ga_") else range_menu(m, arg[3:]))
+        if arg.startswith("buyx_"):                    # extra episodes, from the Mini App
+            from plugins.storypay import start_buy
+            err = await start_buy(u.id, "x:" + arg[5:]); return await m.reply(err) if err else None
         if arg.startswith("buy_"):                     # "Buy Story" from the Mini App: open the payment screen right away
             from plugins.storypay import start_buy
             err = await start_buy(u.id, arg[4:]); return await m.reply(err) if err else None
@@ -90,7 +93,7 @@ async def story_list(kind, pg):
     cur = S.find(f, {"name": 1, "released": 1, "total": 1, "views": 1}).sort("views" if kind == "tr" else "updated", -1)
     L = [x async for x in cur.skip(pg * LIST_PER).limit(LIST_PER)]
     if not L: return panel(TITLES[kind], T("No stories here yet.")), IK([[B("⬅️ Back", "home")]])
-    rows = [[B(f"{x['name'][:34]} • {x['released']}/{x['total']}", "st:" + x["_id"], raw=True)] for x in L]
+    rows = [[B(f"{x['name'][:34]} • {x['released']} EP", "st:" + x["_id"], raw=True)] for x in L]
     nav = ([B("◀️ Prev", f"ls:{kind}:{pg - 1}")] if pg else []) + ([B("Next ▶️", f"ls:{kind}:{pg + 1}")] if (pg + 1) * LIST_PER < n else [])
     return panel(TITLES[kind], T("Total: <b>{n}</b>", n=n), T("Choose a story below 👇")), IK(rows + ([nav] if nav else []) + [[B("⬅️ Back", "home")]])
 

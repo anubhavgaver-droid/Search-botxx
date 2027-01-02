@@ -71,7 +71,7 @@ async def finish(end_id):
     spans = K.number_files(parsed, lo, hi, start)                    # unnumbered files continue after the last episode
     s["buttons"], replaced, new_part = K.merge_eps(s["buttons"], [(a, z, fid) for (a, z), fid in zip(spans, files)])
     top = max(z for a, z in spans)
-    rel = max(s["released"], top)
+    rel = K.ep_count(s["buttons"]) or s["released"]
     await S.update_one({"_id": s["_id"]}, {"$set": {"buttons": s["buttons"], "released": rel, "total": K.new_total(s["status"], s["total"], top), "updated": time.time()}})
     K.bust(); K.touch(s["_id"])
     if new_part:

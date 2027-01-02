@@ -3,7 +3,7 @@ from pyrogram import Client, filters
 from pyrogram.enums import ParseMode
 from pyrogram.types import ReplyKeyboardMarkup, ReplyKeyboardRemove
 import config as C, core as K
-from core import B, IK, S, st, flow, rid, links, bust, log
+from core import B, IK, S, st, flow, rid, links, bust, log, db
 from ui import T, bq, panel, sc
 from plugins.notify import open_picker
 from plugins.verify import admin_input, ADMIN_STEPS
@@ -13,12 +13,12 @@ from plugins.growth import gt_input, GT_STEPS
 from plugins.broadcast import bc_capture, BC_STEPS
 from plugins.fsub import fj_input, FJ_STEPS
 
-CMDS = ["start", "admin", "addlog", "rmlog", "cancel", "addchat", "rmchat", "chats", "autodel", "setdb", "autorefresh", "premium", "broadcast", "following", "fsub"]
+CMDS = ["start", "admin", "addlog", "rmlog", "cancel", "addchat", "rmchat", "chats", "autodel", "setdb", "autorefresh", "premium", "broadcast", "following", "fsub", "request", "requests"]
 log_ = logging.getLogger(__name__)
 HINT = "\n\n" + T("❌ Send /cancel to stop.")
 SF = {"_id": {"$type": "string"}, "name": {"$exists": True}}      # only stories made by this bot
 ADM = IK([[B("➕ Add / Update Story", "add")], [B("📚 Manage Stories", "mng")], [B("🔐 Verification", "vf:menu")],
-          [B("📁 File Settings", "fs:menu")], [B("🧹 Auto Delete", "ad:show")], [B("🗂 Topic Database", "tp:menu")], [B("💰 Story Payments", "sp:menu"), B("🚀 Growth Tools", "gt:menu")], [B("📣 Broadcast", "bc:menu")], [B("📢 Force Subscribe", "fj:menu")]])
+          [B("📁 File Settings", "fs:menu")], [B("🧹 Auto Delete", "ad:show")], [B("🗂 Topic Database", "tp:menu")], [B("💰 Story Payments", "sp:menu"), B("🚀 Growth Tools", "gt:menu")], [B("📣 Broadcast", "bc:menu")], [B("📢 Force Subscribe", "fj:menu"), B("📝 Requests", "sq:list")]])
 Q = {"name": T("📝 What is the story name?"), "total": T("🔢 How many episodes does this completed story have in total? (Send 0 if you are not sure)"), "released": T("📡 How many episodes have been released so far?"),
      "desc": T("📖 Send the story description."), "photo": T("🖼 Send the story photo."), "ueps": T("📡 How many episodes have been released so far?"), "utot": T("🎯 How many episodes will this story have in total? Send 0 to hide the progress bar."),
      "bname": T("🔘 What should the button be called? (for example EP 1 to 10)"),
@@ -71,6 +71,10 @@ async def flow_text(c, m):
     if step in GT_STEPS: return await gt_input(m, s)
     if step in BC_STEPS: return await bc_capture(m, s)
     if step in FJ_STEPS: return await fj_input(m, s)
+    if step == "xprice":
+        if not t.isdigit() or not 0 < int(t) <= 100000: return await m.reply(T("❌ Please send a number."))
+        await S.update_one({"_id": code}, {"$set": {"extra_price": int(t)}}); K.touch(code)
+        return await fin(uid, T("✅ Extra price saved."), code)
     if step in ("total", "released", "ueps", "utot") and not t.isdigit(): return await m.reply(T("❌ Please send a number."))
     if step == "utot":                                       # planned total: the card shows a progress bar while it is above the released count
         await S.update_one({"_id": code}, {"$set": {"total": int(t), "updated": time.time()}}); K.touch(code); bust()
@@ -181,12 +185,12 @@ async def finish_files(uid):
     a, b2, cnt = K.ep_info({"buttons": btns})
     if old:
         done = old["status"] == "completed"
-        await S.update_one({"_id": code}, {"$set": {"buttons": btns, "released": max(old["released"], b2), "total": K.new_total(old["status"], old.get("total", 0), b2), "updated": time.time()}})
+        await S.update_one({"_id": code}, {"$set": {"buttons": btns, "released": K.ep_count(btns) or old["released"], "total": K.new_total(old["status"], old.get("total", 0), b2), "updated": time.time()}})
     else:
         code = rid()
         stt = d.get("status", "ongoing"); tot = K.new_total(stt, d.get("total", 0), b2)
         await S.insert_one({"_id": code, "name": d["name"], "photo": d["photo"], "platform": d.get("platform", ""), "lang": d.get("lang", ""), "desc": d.get("desc", ""),
-                            "status": stt, "buttons": btns, "total": tot, "released": b2,
+                            "status": stt, "buttons": btns, "total": tot, "released": K.ep_count(btns),
                             "views": 0, "created": time.time(), "updated": time.time()})
         await log(f"#new_story\n📖 {d['name']} ({cnt} files)")
     missing = K.ep_gaps(btns)
@@ -233,12 +237,13 @@ async def story_menu(m, code):
              [stt, B("🎯 Total Episodes", "ut:" + code)],
              [B("📎 Share Links", "lk:" + code), B("📢 Send Notification", "nf:" + code)],
              [B("💰 Payment", "sp:m:" + code), B("🔄 Refresh Posts", "rf:" + code)],
+             [B("💎 Extra Price", "xp:" + code), B("🔓 Extra: Make Public", "xo:" + code)],
              [B("🧹 Clear All Episodes", "ce:" + code), B("🗑 Delete Story", "del:" + code)], [B("⬅️ Back", "mng")]])
     a, z, n = K.ep_info(s)
     info = T("📊 Status: {st}\n🎞 Episodes: EP {a} to EP {z}\n📁 Files: {b}\n📌 Posts: {p}", st=sc(s["status"].title()), a=a, z=z, b=n, p=len(s.get("posts", [])))
     await m.edit_text(f"📖 <b>{html.escape(s['name'])}</b>\n\n{bq(info)}", reply_markup=kb)
 
-@Client.on_callback_query(filters.regex(r"^(adm|add|mng|m:|lk:|del:|dy:|ab:|ut:|ce:|cy:|rb:|rbx:|cp:|so:|ue:|pf:|lg:|stt:|skipb$|more$|done$)"))
+@Client.on_callback_query(filters.regex(r"^(adm|add|mng|m:|lk:|del:|dy:|ab:|ut:|ce:|cy:|rb:|rbx:|cp:|so:|ue:|pf:|lg:|stt:|skipb$|more$|done$|xp:|xo:)"))
 async def cb(c, q):
     uid, d, m = q.from_user.id, q.data, q.message
     if uid != C.OWNER_ID: return await q.answer(T("Admin only"), show_alert=True)
@@ -288,6 +293,15 @@ async def cb(c, q):
     if d.startswith("cy:"):
         await S.update_one({"_id": d[3:]}, {"$set": {"buttons": [], "released": 0, "updated": time.time()}}); K.touch(d[3:]); bust()
         await q.answer(T("Cleared")); return await story_menu(m, d[3:])
+    if d.startswith("xp:"):
+        st[uid] = {"d": {}, "code": d[3:], "step": "xprice"}; await q.answer()
+        return await ask(uid, T("💎 Send the price in ₹ for the extra episodes of this story.") + HINT)
+    if d.startswith("xo:"):
+        s = await S.find_one({"_id": d[3:]}); btns = [{k: v for k, v in b.items() if k != "x"} for b in s["buttons"]]
+        await S.update_one({"_id": d[3:]}, {"$set": {"buttons": btns, "released": K.ep_count(btns), "updated": time.time()}}); K.touch(d[3:]); bust()
+        await db.topics.update_many({"code": d[3:], "extra": True}, {"$set": {"extra": False}})
+        from plugins.topics import LINKS; LINKS.clear()
+        await q.answer(T("All extra episodes are public now")); return await story_menu(m, d[3:])
     if d.startswith("ut:"):
         st[uid] = {"d": {"buttons": []}, "code": d[3:]}; return await go(uid, "utot")
     if d.startswith("ue:"):
