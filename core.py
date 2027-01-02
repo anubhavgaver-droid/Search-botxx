@@ -36,7 +36,7 @@ CFG = {"autodel": 86400,        # SECONDS after which search results are deleted
                 "paid_mode": False, "free_n": 5, "free_ttl_s": 300,      # verification OFF + paid mode ON: N free episodes per story, then buy
                 "imap": {"on": False, "email": "", "pw": "", "sender": "", "unique": True, "expire_m": 10}},      # expire_m = minutes after the order in which the payment mail is accepted
        "growth": {"refer": {"on": False, "hours": 12, "max": 30}, "sod": {"on": False, "hour": 20, "last": "", "code": ""}},     # refer & earn, story of the day
-       "fsub": {"ch": [None, None, None, None]},          # 4 force-subscribe slots: {"id","title","link","mode": "normal"|"request"}
+       "fsub": {"ch": [None] * 8},                       # 8 force-subscribe slots: {"id","title","link","mode": "normal"|"request"}
        "autorefresh": True}                                  # edit old group/channel posts when a story changes
 
 async def save_cfg(key): await SET.update_one({"_id": key}, {"$set": {"v": CFG[key]}}, upsert=True)

@@ -8,11 +8,20 @@ import logging
 from aiohttp import web
 from pyrogram import Client, idle
 from pyrogram.enums import ParseMode
+from pyrogram.errors import QueryIdInvalid
+from pyrogram.types import CallbackQuery
 import config as C, core
 from server import make_app
 
 logging.basicConfig(level=logging.INFO)
 logging.getLogger().addHandler(core.LogH())
+# a button answered too late (old message, restart, busy bot) raises QueryIdInvalid: ignore it and still do the work
+_answer = CallbackQuery.answer
+async def answer(self, *a, **k):
+    try: return await _answer(self, *a, **k)
+    except QueryIdInvalid: return False
+CallbackQuery.answer = answer
+
 # "same content" edits (a button tapped twice) are harmless: not worth an error
 logging.getLogger("pyrogram.dispatcher").addFilter(lambda r: not (r.exc_info and type(r.exc_info[1]).__name__ == "MessageNotModified"))
 bot = Client("storybot", C.API_ID, C.API_HASH, bot_token=C.BOT_TOKEN, in_memory=True, sleep_threshold=300, parse_mode=ParseMode.HTML,
