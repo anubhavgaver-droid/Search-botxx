@@ -1,6 +1,6 @@
-"""Force subscribe: 4 channel slots. Each one is "normal" (user must join) or "request" (sending a join request is enough).
+"""Force subscribe: 8 channel slots. Each one is "normal" (user must join) or "request" (sending a join request is enough).
 The bot must be an admin (with "invite users") in every channel."""
-import html, time
+import asyncio, html, time
 from pyrogram import Client, filters
 import config as C, core as K
 from core import B, IK, CFG, st, db
@@ -10,7 +10,17 @@ from plugins.verify import prompt
 FJ_STEPS = {"fjid"}
 REQ = db.joinreq                 # _id "uid:chat" = this user sent a join request
 PEND = {}                        # uid -> (code, idx, rng): what to deliver after joining
-SLOTS = lambda: CFG["fsub"]["ch"]
+SIZE = 8
+
+def SLOTS():
+    ch = CFG["fsub"]["ch"]; ch.extend([None] * (SIZE - len(ch)))      # settings saved with 4 slots grow to 8
+    return ch
+
+async def not_joined(uid):
+    """channels the user still has to join (all checked at the same time, so the button answers quickly)"""
+    chs = [ch for ch in SLOTS() if ch]
+    ok = await asyncio.gather(*(joined(uid, ch) for ch in chs))
+    return [ch for ch, y in zip(chs, ok) if not y]
 
 async def joined(uid, ch):
     r = await K.tg("getChatMember", chat_id=ch["id"], user_id=uid)
@@ -27,7 +37,7 @@ async def joined(uid, ch):
 async def gate(uid, code, idx, rng=None):
     """True = go on. False = the join message was sent instead"""
     if uid == C.OWNER_ID: return True
-    missing = [ch for ch in SLOTS() if ch and not await joined(uid, ch)]
+    missing = await not_joined(uid)
     if not missing: return True
     PEND[uid] = (code, idx, rng)
     rows = [[B(("📨 Request: " if ch["mode"] == "request" else "📢 Join: ") + ch["title"][:30], u=ch["link"], raw=True)] for ch in missing]
@@ -44,8 +54,7 @@ async def join_request(c, r):
 async def check(c, q):
     uid = q.from_user.id; p = PEND.get(uid)
     if not p: return await q.answer(T("Open the story again and tap the button."), show_alert=True)
-    for ch in SLOTS():
-        if ch and not await joined(uid, ch): return await q.answer(T("You have not joined all the channels yet."), show_alert=True)
+    if await not_joined(uid): return await q.answer(T("You have not joined all the channels yet."), show_alert=True)
     PEND.pop(uid, None); await q.answer()
     try: await q.message.delete()
     except Exception: pass
