@@ -98,10 +98,9 @@ async def post_sod():
     pool = [x async for x in S.find({"_id": {"$type": "string"}, "buttons.0": {"$exists": True}}, {"name": 1, "views": 1}).sort("views", -1).limit(8) if x["_id"] != g.get("code")]
     if not pool or not tgs: return
     code = random.choice(pool)["_id"]; s = await S.find_one({"_id": code})
-    cap = "🌟 <b>" + T("Story of the Day") + "</b>\n\n" + K.cap(s, await K.FOL.count_documents({"code": code}))
     b, a = K.links(code); kb = {"inline_keyboard": [[{"text": sc("📱 Open in Mini App"), "style": "primary", "url": a}, {"text": sc("🤖 Open in Bot"), "style": "success", "url": b}]]}
     for t in tgs:
-        r = await K.tg("sendPhoto", chat_id=t["id"], photo=s["photo"], caption=cap, parse_mode="HTML", reply_markup=kb)
+        r = await K.send_card(t["id"], s, kb, head="🌟 " + T("Story of the Day"))
         if r.get("error_code") == 429: await asyncio.sleep(r.get("parameters", {}).get("retry_after", 3) + 1)
         await asyncio.sleep(0.2)
     g["last"], g["code"] = K.today(), code; await K.save_cfg("growth")

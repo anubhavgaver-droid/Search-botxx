@@ -46,7 +46,7 @@ async def cb(c, q):
         a, b, n = ep_info(s); await q.answer()
         return await q.message.edit_text(panel("📖 " + s["name"][:50], T("🎞 Episodes: <b>{a}</b> to <b>{b}</b>  ({n} files)", a=a, b=b, n=n), T("Choose 👇")),
                                          reply_markup=IK([[B(f"📦 Send All ({n})", "ga:" + code, style="success")], [B("🎯 Select Range", "gr:" + code, style="primary")], [B("❌ Close", "gz:x", style="danger")]]))
-    if q.message.chat.type not in (ChatType.PRIVATE, ChatType.BOT) and act in ("ga", "gr"):
+    if q.message and q.message.chat and q.message.chat.type not in (ChatType.PRIVATE, ChatType.BOT) and act in ("ga", "gr"):
         # tapped in a GROUP: everybody keeps seeing only the search card; the files / the range menu go to this user's private chat
         r = await K.tg("sendChatAction", chat_id=uid, action="typing")
         if not r.get("ok"): return await q.answer(url=f"https://t.me/{C.BOT_USERNAME}?start={act}_{code}")       # never started the bot: open it, it continues there
@@ -54,7 +54,9 @@ async def cb(c, q):
         return await (request(uid, code, FULL) if act == "ga" else range_menu(uid, code))
     if act == "ga": await q.answer(); return await request(uid, code, FULL)
     if act == "gr":
-        await q.answer(); return await range_menu(q.message, code, int(p[2]) if len(p) > 2 else 0, edit=True)
+        await q.answer()
+        if len(p) > 2 and p[2] == "new": return await range_menu(uid, code)      # from the story card: keep the card as it is
+        return await range_menu(q.message, code, int(p[2]) if len(p) > 2 else 0, edit=True)
     if act == "gx":
         a, b = map(int, p[2].split("-")); await q.answer(); return await request(uid, code, FULL, rng=(a, b))
     if act == "gc":

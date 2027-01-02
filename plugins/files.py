@@ -1,4 +1,4 @@
-import aiohttp, asyncio, datetime, html, json, logging, time
+import aiohttp, asyncio, datetime, html, json, logging, socket, time
 from pyrogram import Client, filters
 from pyrogram.enums import ParseMode
 import config as C, core as K
@@ -16,18 +16,20 @@ def sfx(kind): return "" if kind == "verify" else "2"                           
 LAST = {"err": ""}          # why the last shorten() failed (shown in the admin Test button)
 _UA = {"User-Agent": "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36", "Accept": "application/json, text/plain, */*"}
 
-async def _get(url, params, total):
+async def _get(url, params, total, family=0):
     """browser-like request (many shorteners stall plain bot clients)"""
-    async with aiohttp.ClientSession(headers=_UA) as ses:
+    async with aiohttp.ClientSession(headers=_UA, connector=aiohttp.TCPConnector(family=family), trust_env=True) as ses:
         async with ses.get(url, params=params, timeout=aiohttp.ClientTimeout(total=total), allow_redirects=True) as r:
             return r.status, await r.text()
 
 async def shorten(url, v=None):
     v = v or CFG["verify"]; dom = v["domain"].replace("https://", "").replace("http://", "").strip("/")
-    for total in (20, 30):                                   # two tries: a slow shortener often answers the second time
-        try: status, txt = await _get(f"https://{dom}/api", {"api": v["key"], "url": url}, total)
+    # IPv4 first (many hosts have broken IPv6, which looks like a timeout), then any route, then one long try
+    for total, family in ((15, socket.AF_INET), (20, 0), (30, socket.AF_INET)):
+        try: status, txt = await _get(f"https://{dom}/api", {"api": v["key"], "url": url}, total, family)
         except asyncio.TimeoutError: LAST["err"] = T("Timeout: the shortener did not answer in {n} seconds. It is slow, down, or blocks the bot server.", n=total); continue
         except Exception as e: LAST["err"] = f"{type(e).__name__}: {e}"[:160]; continue
+        if status >= 500 or status == 429: LAST["err"] = f"HTTP {status}"; await asyncio.sleep(2); continue
         if status >= 400: LAST["err"] = f"HTTP {status}: {txt.strip()[:120]}"; continue
         try:
             j = json.loads(txt)
@@ -64,6 +66,8 @@ STOP = set()       # users who tapped "Stop Delivery"
 
 async def request(uid, code, idx, rng=None):
     """idx = FULL means many files: all of them, or only the episodes rng = (from, to)"""
+    from plugins.fsub import gate
+    if not await gate(uid, code, idx, rng): return          # force-subscribe channels first
     s = await S.find_one({"_id": code})
     if s and idx == FULL:
         if not any("f" in b for b in s["buttons"]): return await K.bot.send_message(uid, T("📭 No parts are available for this story yet."), parse_mode=H)
@@ -91,10 +95,16 @@ def step_bar(stage, steps): return "  ".join(("🟢" if i < stage else "🔵" if
 
 async def ask_verify(uid, code, idx, tok=None, stage=1, kind="verify", rng=None):
     v = CFG[kind]; sk = rid(); first = tok is None; tok = tok or rid() + rid(); steps = v["steps"]
+    wait = await K.bot.send_message(uid, T("⏳ Creating your link, please wait…"), parse_mode=H)
     short = await shorten(f"https://t.me/{C.BOT_USERNAME}?start=vf_{tok}_{sk}", v)
+    try: await wait.delete()
+    except Exception: pass
     if not short:
-        await K.log(f"#error\nCould not create a shortener link ({v['domain']}). Check the domain / API key.")
-        return await K.bot.send_message(uid, T("❌ The verification link could not be created right now. Please try again in a moment."), parse_mode=H)
+        await K.log(f"#error\nCould not create a shortener link ({v['domain']}). Reason: {LAST['err']}")
+        from plugins.fsub import PEND
+        PEND[uid] = (code, idx, rng)
+        return await K.bot.send_message(uid, T("❌ The verification link could not be created right now. Please try again in a moment."), parse_mode=H,
+                                        reply_markup=IK([[B("🔄 Try Again", "fjc")]]))
     now = time.time()
     if first:
         await K.VER.insert_one({"_id": tok, "uid": uid, "code": code, "idx": idx, "rng": rng, "steps": steps, "kind": kind, "step": stage, "sk": sk,

@@ -11,12 +11,13 @@ from plugins.premium import pm_input, pm_media, PM_STEPS
 from plugins.storypay import sp_input, SP_STEPS
 from plugins.growth import gt_input, GT_STEPS
 from plugins.broadcast import bc_capture, BC_STEPS
+from plugins.fsub import fj_input, FJ_STEPS
 
-CMDS = ["start", "admin", "addlog", "rmlog", "cancel", "addchat", "rmchat", "chats", "autodel", "setdb", "autorefresh", "premium", "broadcast", "following"]
+CMDS = ["start", "admin", "addlog", "rmlog", "cancel", "addchat", "rmchat", "chats", "autodel", "setdb", "autorefresh", "premium", "broadcast", "following", "fsub"]
 HINT = "\n\n" + T("❌ Send /cancel to stop.")
 SF = {"_id": {"$type": "string"}, "name": {"$exists": True}}      # only stories made by this bot
 ADM = IK([[B("➕ Add / Update Story", "add")], [B("📚 Manage Stories", "mng")], [B("🔐 Verification", "vf:menu")],
-          [B("📁 File Settings", "fs:menu")], [B("🧹 Auto Delete", "ad:show")], [B("🗂 Topic Database", "tp:menu")], [B("💰 Story Payments", "sp:menu"), B("🚀 Growth Tools", "gt:menu")], [B("📣 Broadcast", "bc:menu")]])
+          [B("📁 File Settings", "fs:menu")], [B("🧹 Auto Delete", "ad:show")], [B("🗂 Topic Database", "tp:menu")], [B("💰 Story Payments", "sp:menu"), B("🚀 Growth Tools", "gt:menu")], [B("📣 Broadcast", "bc:menu")], [B("📢 Force Subscribe", "fj:menu")]])
 Q = {"name": T("📝 What is the story name?"), "total": T("🔢 How many episodes does this completed story have in total? (Send 0 if you are not sure)"), "released": T("📡 How many episodes have been released so far?"),
      "desc": T("📖 Send the story description."), "photo": T("🖼 Send the story photo."), "ueps": T("📡 How many episodes have been released so far?"), "utot": T("🎯 How many episodes will this story have in total? Send 0 to hide the progress bar."),
      "bname": T("🔘 What should the button be called? (for example EP 1 to 10)"),
@@ -68,6 +69,7 @@ async def flow_text(c, m):
     if step in SP_STEPS: return await sp_input(m, s)
     if step in GT_STEPS: return await gt_input(m, s)
     if step in BC_STEPS: return await bc_capture(m, s)
+    if step in FJ_STEPS: return await fj_input(m, s)
     if step in ("total", "released", "ueps", "utot") and not t.isdigit(): return await m.reply(T("❌ Please send a number."))
     if step == "utot":                                       # planned total: the card shows a progress bar while it is above the released count
         await S.update_one({"_id": code}, {"$set": {"total": int(t), "updated": time.time()}}); K.touch(code); bust()
