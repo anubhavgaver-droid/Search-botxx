@@ -62,7 +62,7 @@ async def api_home(r):
         if x["id"] not in used: feat.append(x); used.add(x["id"])
     async def top(key):
         rows = await K.S.aggregate([{"$match": {**base, key: {"$nin": ["", None]}}}, {"$group": {"_id": "$" + key, "n": {"$sum": 1}}},
-                                    {"$sort": {"n": -1}}, {"$limit": 3}]).to_list(3)
+                                    {"$sort": {"n": -1}}, {"$limit": 10}]).to_list(10)
         return [[x["_id"], x["n"]] for x in rows]
     cats = {"platform": await top("platform"), "lang": await top("lang"),
             "ongoing": await K.S.count_documents({**base, "status": "ongoing"}), "completed": await K.S.count_documents({**base, "status": "completed"})}
@@ -73,11 +73,14 @@ async def api_home(r):
 async def api_story(r):
     s = await K.S.find_one_and_update({"_id": r.match_info["c"]}, {"$inc": {"views": 1}}, projection={"photo": 0})
     if not s: return J({}, status=404)
-    s["buttons"] = [{"t": b["t"], "u": b.get("u", ""), "i": i, "file": "f" in b} for i, b in enumerate(s["buttons"])]
+    xa, xb, xn = K.ep_info(K.extras(s))
+    s["first"], s["last"], s["count"] = K.ep_info(K.public(s)); s["eps"] = K.ep_count(s["buttons"])
+    price = s.pop("extra_price", 0); uu = verify(r.headers.get("X-Init", ""))
+    s["extra"] = {"first": xa, "last": xb, "price": price, "owned": bool(uu) and await K.has_extra(uu["id"], r.match_info["c"])} if xn else None
+    s["buttons"] = []        # read the episodes BEFORE dropping them; the Mini App shows ranges
     u = verify(r.headers.get("X-Init", ""))
     s["following"] = bool(u) and await K.is_following(u["id"], r.match_info["c"])
     s["followers"] = await K.FOL.count_documents({"code": r.match_info["c"]})
-    s["first"], s["last"], s["count"] = K.ep_info(s); s["buttons"] = []        # the Mini App shows ranges, not hundreds of buttons
     pay = s.pop("pay", None) or {}                      # payment info for the Mini App: price + whether this user already owns the story
     s["payon"] = bool(K.CFG["spay"]["on"] and pay.get("on") and pay.get("price"))
     s["price"] = pay.get("price", 0) if s["payon"] else 0
@@ -92,6 +95,19 @@ async def api_follow(r):
     await K.set_follow(u["id"], code, on)
     return J({"following": on, "followers": await K.FOL.count_documents({"code": code})})
 
+async def api_library(r):
+    u = verify(r.headers.get("X-Init", ""))
+    if not u: return J({}, status=401)
+    codes = [x["code"] async for x in K.FOL.find({"uid": u["id"]}, {"code": 1}).sort("at", -1).limit(100)]
+    by = {x["_id"]: x async for x in K.S.find({"_id": {"$in": codes}}, {"buttons": 0, "photo": 0, "desc": 0, "pay": 0})}
+    return J([out(by[c]) for c in codes if c in by])
+
+async def api_request(r):
+    u = verify(r.headers.get("X-Init", ""))
+    if not u: return J({}, status=401)
+    from plugins.requests import add
+    return J({"r": await add(u["id"], (await r.json()).get("name", ""))})
+
 async def api_me(r):
     u = verify(r.headers.get("X-Init", ""))
     if not u: return J({}, status=401)
@@ -99,14 +115,14 @@ async def api_me(r):
                                       upsert=True, return_document=ReturnDocument.AFTER)
     prem = K.CFG["premium"]
     return J({"id": u["id"], "name": u.get("first_name", ""), "views": d.get("views", 0), "pu": d.get("pu", 0), "prem": prem["on"], "username": u.get("username", ""),
-              "photo": u.get("photo_url", ""), "theme": d.get("theme", "dark"), "joined": d.get("joined", time.time()),
+              "photo": u.get("photo_url", ""), "theme": d.get("theme", "light") if d.get("tp") else "light", "joined": d.get("joined", time.time()),
               "base": f"https://t.me/{C.BOT_USERNAME}/{C.APP_SHORT}", "bot": f"https://t.me/{C.BOT_USERNAME}"})
 
 async def api_theme(r):
     u = verify(r.headers.get("X-Init", ""))
     if not u: return J({}, status=401)
     th = (await r.json()).get("theme")
-    if th in ("dark", "light", "pink"): await K.U.update_one({"_id": u["id"]}, {"$set": {"theme": th}})
+    if th in ("dark", "light", "pink"): await K.U.update_one({"_id": u["id"]}, {"$set": {"theme": th, "tp": True}})
     return J({"ok": 1})
 
 async def photo_route(r):
@@ -211,6 +227,7 @@ def make_app():
                     web.static("/static", os.path.join(ROOT, "app")),
                     web.get("/api/stories", api_list), web.get("/api/home", api_home), web.get("/api/story/{c}", api_story),
                     web.get("/api/me", api_me), web.post("/api/follow", api_follow), web.post("/api/theme", api_theme),
+                    web.get("/api/library", api_library), web.post("/api/request", api_request),
                     web.get("/photo/{c}", photo_route),
                     web.get("/v/{tok}/{sk}", v_page), web.get("/go/{tok}/{sk}", v_go),
                     web.get("/player", lambda r: web.FileResponse(PLAYER)),
