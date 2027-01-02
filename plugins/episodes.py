@@ -14,7 +14,8 @@ CHUNK, PER_PAGE = 10, 12
 async def _story(code):
     s = await S.find_one({"_id": code}, {"photo": 0}); return s
 
-async def range_menu(target, code, page=0, edit=False):
+async def range_menu(target, code, page=0, edit=False, card=False):
+    """card = True: only the buttons under the story card change, the card itself stays"""
     s = await _story(code)
     if not s or not ep_info(s)[2]:
         return await (K.bot.send_message(target, T("📭 No parts are available for this story yet.")) if isinstance(target, int) else target.reply(T("📭 No parts are available for this story yet.")))
@@ -25,10 +26,12 @@ async def range_menu(target, code, page=0, edit=False):
         y = min(x + CHUNK - 1, b); row.append(B(f"{x}-{y}" if y != x else str(x), f"gx:{code}:{x}-{y}", raw=True))
         if len(row) == 2: rows.append(row); row = []
     if row: rows.append(row)
-    nav = ([B("◀️ Prev", f"gr:{code}:{page - 1}")] if page else []) + ([B("Next ▶️", f"gr:{code}:{page + 1}")] if page + 1 < pages else [])
+    c = ":c" if card else ""
+    nav = ([B("◀️ Prev", f"gr:{code}:{page - 1}{c}")] if page else []) + ([B("Next ▶️", f"gr:{code}:{page + 1}{c}")] if page + 1 < pages else [])
     if nav: rows.append(nav)
     rows.append([B("✍️ Type My Range", "gc:" + code, style="primary")]); rows.append([B("📦 Send All", "ga:" + code, style="success")])
-    rows.append([B("⬅️ Back", "gb:" + code), B("❌ Close", "gz:x", style="danger")])
+    rows.append([B("⬅️ Back", "gb:" + code + c)] + ([] if card else [B("❌ Close", "gz:x", style="danger")]))
+    if card: return await K.tg("editMessageReplyMarkup", chat_id=target.chat.id, message_id=target.id, reply_markup=K._markup(IK(rows)))
     txt = panel("🎯 " + s["name"][:40], T("🎞 Episodes available: <b>{a}</b> to <b>{b}</b>  ({n} files)", a=a, b=b, n=n), T("Pick a range 👇"))
     if isinstance(target, int): return await K.bot.send_message(target, txt, parse_mode=ParseMode.HTML, reply_markup=IK(rows))      # from a group: the menu goes to the user's private chat
     return await (target.edit_text(txt, reply_markup=IK(rows)) if edit else target.reply(txt, reply_markup=IK(rows)))
@@ -44,6 +47,8 @@ async def cb(c, q):
     if not s: return await q.answer(T("Story not found"), show_alert=True)
     if act == "gb":                                          # Back: Send All / Select Range
         a, b, n = ep_info(s); await q.answer()
+        if len(p) > 2 and q.message:                          # on the story card: put the two buttons back
+            return await K.tg("editMessageReplyMarkup", chat_id=q.message.chat.id, message_id=q.message.id, reply_markup=K._markup(K.story_kb(s)))
         return await q.message.edit_text(panel("📖 " + s["name"][:50], T("🎞 Episodes: <b>{a}</b> to <b>{b}</b>  ({n} files)", a=a, b=b, n=n), T("Choose 👇")),
                                          reply_markup=IK([[B(f"📦 Send All ({n})", "ga:" + code, style="success")], [B("🎯 Select Range", "gr:" + code, style="primary")], [B("❌ Close", "gz:x", style="danger")]]))
     if q.message and q.message.chat and q.message.chat.type not in (ChatType.PRIVATE, ChatType.BOT) and act in ("ga", "gr"):
@@ -55,8 +60,9 @@ async def cb(c, q):
     if act == "ga": await q.answer(); return await request(uid, code, FULL)
     if act == "gr":
         await q.answer()
-        if len(p) > 2 and p[2] == "new": return await range_menu(uid, code)      # from the story card: keep the card as it is
-        return await range_menu(q.message, code, int(p[2]) if len(p) > 2 else 0, edit=True)
+        page = int(p[2]) if len(p) > 2 and p[2] != "new" else 0
+        card = len(p) > 2 and (p[2] == "new" or p[-1] == "c")
+        return await range_menu(q.message or uid, code, page, edit=True, card=card and bool(q.message))
     if act == "gx":
         a, b = map(int, p[2].split("-")); await q.answer(); return await request(uid, code, FULL, rng=(a, b))
     if act == "gc":
