@@ -13,7 +13,7 @@ from server import make_app
 
 logging.basicConfig(level=logging.INFO)
 logging.getLogger().addHandler(core.LogH())
-bot = Client("storybot", C.API_ID, C.API_HASH, bot_token=C.BOT_TOKEN, in_memory=True, parse_mode=ParseMode.HTML,
+bot = Client("storybot", C.API_ID, C.API_HASH, bot_token=C.BOT_TOKEN, in_memory=True, sleep_threshold=300, parse_mode=ParseMode.HTML,
              plugins=dict(root="plugins"))
 core.bot = bot
 

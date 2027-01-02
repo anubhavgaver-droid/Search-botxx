@@ -348,10 +348,23 @@ async def find(q, limit=10, cutoff=75):
 # ---------- Telegram Bot API over one shared HTTP session (fast, no peer cache problems) ----------
 _http = None
 async def tg(method, **kw):
+    """never raises on a network problem: a dropped connection is retried, then returned as {"ok": False}"""
     global _http
-    if _http is None or _http.closed: _http = aiohttp.ClientSession()
-    async with _http.post(f"https://api.telegram.org/bot{C.BOT_TOKEN}/{method}", json=kw) as r:
-        return await r.json()
+    err = ""
+    for attempt in range(4):
+        if _http is None or _http.closed:      # idle connections are closed early, before Telegram resets them
+            _http = aiohttp.ClientSession(connector=aiohttp.TCPConnector(keepalive_timeout=15), timeout=aiohttp.ClientTimeout(total=60))
+        try:
+            async with _http.post(f"https://api.telegram.org/bot{C.BOT_TOKEN}/{method}", json=kw) as r:
+                j = await r.json()
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as e:
+            err = type(e).__name__              # not the full text: it can contain the bot token
+            await asyncio.sleep(1 + attempt * 2); continue
+        if j.get("error_code") == 429 and attempt < 3:        # too many requests (bulk indexing): wait as told
+            await asyncio.sleep(j.get("parameters", {}).get("retry_after", 3) + 1); continue
+        return j
+    logging.warning("Telegram %s failed after retries: %s", method, err)
+    return {"ok": False, "error_code": 599, "description": "network error: " + err}
 
 async def http_get(url, params=None):
     global _http
@@ -639,7 +652,7 @@ async def _edit(s, p, kb):
         p["kind"], p["n"] = k, len(s["buttons"]); return "ok"
     if r.get("error_code") == 429:
         await asyncio.sleep(r.get("parameters", {}).get("retry_after", 3)); return await _edit(s, p, kb)
-    return "gone" if ("not found" in d or "can't be edited" in d) else "fail:" + d
+    return "gone" if any(x in d for x in ("not found", "can't be edited", "message_id_invalid")) else "fail:" + d
 
 async def refresh_posts(code):
     """Refresh every group/channel post of this story with the latest details. Returns (ok, failed, removed)."""
