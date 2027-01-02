@@ -172,10 +172,8 @@ async function openStory(id) {
   sh.innerHTML = `<img class=po src="${img(id)}"><div class=pad><h1>${esc(s.name)}</h1>
     <p class=meta>${esc(s.platform)} · ${esc(s.lang)} · ${status(s)} · ${s.released}/${s.total} ${t("ep")} · ${s.views} ${t("views")}</p>
     <p>${esc(s.desc)}</p>
-    <button id=fol class="fol ${s.following ? "a" : ""}" data-on="${s.following ? 1 : 0}" onclick="toggleFollow('${id}')"></button><small class=fnote>${t("fnote")}</small>
-    ${eps}<button class=go onclick="share('${id}')">${t("shareS")}</button></div>
-    ${s.count || s.payon ? `<div class=getbar>${s.payon ? (s.owned ? `<div class=owned>✅ ${t("owned")}</div>` : `<button class="buy" onclick="buyStory('${id}')">💳 ${t("buy")} · ₹${s.price}</button>`) : ""}${s.count ? `<button class="getep" onclick="getEpisodes('${id}','ga')">📦 ${t("sendAll")}</button><button class="rng" onclick="getEpisodes('${id}','gr')">🎯 ${t("range")}</button>` : ""}</div>` : ""}`;
-  $("#fol").textContent = folLabel(s.following, s.followers);
+    ${eps}</div>
+    ${s.count ? `<div class=getbar><button class="getep" onclick="getEpisodes('${id}','ga')">📦 ${t("sendAll")}</button><button class="rng" onclick="getEpisodes('${id}','gr')">🎯 ${t("range")}</button></div>` : ""}`;
 }
 const folLabel = (on, n) => (on ? "🔔 " + t("following") : "🔕 " + t("follow")) + (n ? ` · ${n}` : "");
 async function toggleFollow(id) {
