@@ -37,13 +37,16 @@ const t = k => T[L][k];
 
 const status = s => s.status === "completed" ? `<span class=done>${t("done")}</span>` : `<span class=on>${t("ongoing")}</span>`;
 const row = s => `<div class=row onclick="openStory('${s.id}')"><img loading=lazy src="${img(s.id)}">
-  <div><b>${esc(s.name)}</b><small>${esc(s.platform)} · ${esc(s.lang)}</small><br>${status(s)} <small>${s.released}/${s.total} ${t("ep")}</small></div></div>`;
+  <div><b>${esc(s.name)}</b><small>${esc(s.platform)} · ${esc(s.lang)}</small><br>${status(s)} <small>${cnt(s)} ${t("ep")}</small></div></div>`;
 const skeleton = `<div class=sk></div>`.repeat(5);
 const setTheme = x => { document.documentElement.dataset.t = x; };
 // decorative symbols around a Telegram name are removed (letters, marks and digits of every language are kept)
 const cleanName = n => (String(n || "").replace(/[^\p{L}\p{M}\p{N}\s]/gu, "").replace(/\s+/g, " ").trim()) || String(n || "");
-const head = () => `<div class=top><div><h1>${t("hi")} ${esc(cleanName(me.name))}</h1><p>${t("sub")}</p></div>
-  <button class=lg onclick="setLang(L==='en'?'hi':'en')">${L === "en" ? "हिंदी" : "EN"}</button></div>`;
+const L_ = (en, hi) => L === "hi" ? hi : en;
+const head = () => `<div class=top><div><h1 style="font-size:19px">${t("hi")} ${esc(cleanName(me.name))}</h1></div>
+  <button class=lg onclick="setLang(L==='en'?'hi':'en')">${L === "en" ? "हिंदी" : "EN"}</button></div>
+  <div class=banner><p class=wl>Welcome to</p><div class=brand>KC Stories</div><p class=sub>${t("sub")}</p><div class=wave>${"<i></i>".repeat(24)}</div></div>`;
+const cnt = s => s.total > 0 ? `${s.released}/${s.total}` : `${s.released}`;      // ongoing stories have no total
 const pct = s => s.total > 0 ? Math.min(100, Math.round(s.released / s.total * 100)) : 0;
 
 function applyNav() { document.querySelectorAll("nav button").forEach(b => b.lastChild.textContent = t(b.dataset.tab)); }
@@ -59,12 +62,12 @@ let HD = null, heroTimer = null, heroI = 0, touching = false, F = {};
 const TAGS = { latest: "tgLatest", trending: "tgTrending", ongoing: "tgOngoing", completed: "tgCompleted" };
 
 const slide = s => `<div class=slide onclick="openStory('${s.id}')"><img src="${img(s.id)}"><div><span class=tag>${t(TAGS[s.tag] || "tgLatest")}</span><br><b>${esc(s.name)}</b>
-  <small>${s.released}/${s.total} ${t("ep")}</small></div></div>`;
+  <small>${cnt(s)} ${t("ep")}</small></div></div>`;
 const dots = n => Array.from({ length: n }, (_, i) => `<i class="${i === 0 ? "a" : ""}"></i>`).join("");
 const hero = list => `<div class=hero><div id=slider class=slider>${list.map(slide).join("")}</div><div id=dots class=dots>${dots(list.length)}</div></div>`;
 const rail = (list, rank) => `<div class=rail>${list.map((s, i) => rank
   ? `<div class=tr onclick="openStory('${s.id}')"><span class=rk>${i + 1}</span><img loading=lazy src="${img(s.id)}"></div>`
-  : `<div class=pc onclick="openStory('${s.id}')"><img loading=lazy src="${img(s.id)}"><b>${esc(s.name)}</b><div class=bar><i style="width:${pct(s)}%"></i></div><small>${s.released}/${s.total} ${t("ep")}</small></div>`).join("")}</div>`;
+  : `<div class=pc onclick="openStory('${s.id}')"><img loading=lazy src="${img(s.id)}"><b>${esc(s.name)}</b><div class=bar><i style="width:${pct(s)}%"></i></div><small>${cnt(s)} ${t("ep")}</small></div>`).join("")}</div>`;
 const section = (title, body, type, val) => `<div class=sh><h2>${title}</h2><a class=cat data-k="${type}" data-v="${val}">${t("seeAll")} ›</a></div>${body}`;
 const chips = c => {
   const all = [["sort", "trending", "🔥 " + t("trend")], ["status", "ongoing", `🔄 ${t("ongoingS")} · ${c.ongoing}`], ["status", "completed", `✅ ${t("doneS")} · ${c.completed}`],
@@ -165,16 +168,21 @@ async function pick(x) { setTheme(x); me.theme = x; profile(); api("theme", { me
 const share = (code = "") => tg.openTelegramLink("https://t.me/share/url?url=" + encodeURIComponent((me.base || "") + (code ? "?startapp=" + code : "")));
 
 async function openStory(id) {
-  const sh = $("#sheet"); sh.innerHTML = `<div class=sk style="margin-top:80px"></div>`; sh.classList.add("o");
+  const sh = $("#sheet"); sh.innerHTML = `<div class=sk style="margin-top:80px"></div>`; sh.classList.add("o"); sh.scrollTop = 0;
   tg.BackButton.show(); tg.BackButton.onClick(closeStory);
-  const s = await api("story/" + id);
-  const eps = s.count ? `<p class=meta>🎞 EP ${s.first} – EP ${s.last} · ${s.count} ${t("ep")}</p>` : "";
-  sh.innerHTML = `<img class=po src="${img(id)}"><div class=pad><h1>${esc(s.name)}</h1>
-    <p class=meta>${esc(s.platform)} · ${esc(s.lang)} · ${status(s)} · ${s.released}/${s.total} ${t("ep")} · ${s.views} ${t("views")}</p>
-    <p>${esc(s.desc)}</p>
-    ${eps}</div>
-    ${s.count ? `<div class=getbar><button class="getep" onclick="getEpisodes('${id}','ga')">📦 ${t("sendAll")}</button><button class="rng" onclick="getEpisodes('${id}','gr')">🎯 ${t("range")}</button></div>` : ""}`;
+  let s;
+  try { s = await api("story/" + id); } catch (e) { sh.innerHTML = `<div class=pad><h2>${t("err")}</h2><button class=go onclick="openStory('${id}')">${t("retry")}</button></div>`; return; }
+  const tile = (label, value) => value ? `<div><small>${label}</small><b>${value}</b></div>` : "";
+  const ranges = [];                                        // same groups of 10 as Select Range in the bot
+  if (s.count) for (let a = s.first; a <= s.last; a += 10) { const b = Math.min(a + 9, s.last); ranges.push(`<button onclick="getRange('${id}',${a},${b})">${a === b ? a : a + " – " + b}</button>`); }
+  sh.innerHTML = `<div class=cover><img src="${img(id)}" alt=""><div class=shade><span class=tag>${t(s.status === "completed" ? "done" : "ongoing")}</span><h1>${esc(s.name)}</h1></div></div>
+    <div class=info>${tile("📺 " + L_("Platform", "प्लेटफ़ॉर्म"), esc(s.platform))}${tile("🌐 " + t("lang"), esc(s.lang))}${tile("📊 " + L_("Status", "स्थिति"), status(s))}
+      ${tile("🎞 " + L_("Episodes", "एपिसोड"), s.count ? `${s.first} – ${s.last}` : cnt(s))}${tile("📁 " + L_("Files", "फ़ाइलें"), s.count)}${tile("👁 " + t("views"), s.views)}</div>
+    ${s.desc ? `<div class=about>${esc(s.desc)}</div>` : ""}
+    ${ranges.length ? `<h2>${L_("Tap your range", "अपनी रेंज चुनें")}</h2><div class=ranges>${ranges.join("")}</div>
+      <div class=getbar><button class=getep onclick="getEpisodes('${id}','ga')">📦 ${t("sendAll")}</button></div>` : ""}`;
 }
+function getRange(id, a, b) { tg.openTelegramLink(`${me.bot}?start=gx_${id}_${a}-${b}`); setTimeout(() => tg.close(), 250); }
 const folLabel = (on, n) => (on ? "🔔 " + t("following") : "🔕 " + t("follow")) + (n ? ` · ${n}` : "");
 async function toggleFollow(id) {
   const b = $("#fol"), on = b.dataset.on !== "1";
