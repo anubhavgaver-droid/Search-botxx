@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="hi" data-t="dark">
+<html lang="hi" data-t="light">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
@@ -8,7 +8,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Yatra+One&family=Hind:wght@400;500;600&family=Sora:wght@600;800&display=swap" rel="stylesheet">
 <style>
 [data-t=dark]{--bg:#0d0a1f;--card:#1a1440;--tx:#f0edff;--mut:#9c94c9;--a1:#ff3d81;--a2:#ffb547}
-[data-t=light]{--bg:#f6f4ff;--card:#fff;--tx:#1a1440;--mut:#6f6896;--a1:#6a3df0;--a2:#ff7a59}
+[data-t=light]{--bg:#fff;--card:#f5f3fc;--tx:#1a1440;--mut:#6f6896;--a1:#6a3df0;--a2:#ff7a59}
 [data-t=pink]{--bg:#2a0f22;--card:#401733;--tx:#ffeaf4;--mut:#d79ab9;--a1:#ff5ea8;--a2:#ffc2d9}
 *{box-sizing:border-box;margin:0;-webkit-tap-highlight-color:transparent}
 body{background:var(--bg);color:var(--tx);font:15px/1.5 Hind,sans-serif;padding-bottom:84px;transition:background .3s}
@@ -50,7 +50,7 @@ nav button span{font-size:22px}nav button.a{color:var(--a1)}
 .chip{padding:10px 18px;border-radius:99px;border:2px solid var(--card);background:var(--card);color:var(--tx);font:600 14px Hind}.chip.a{border-color:var(--a1)}
 .sk{height:92px;margin:0 16px 12px;border-radius:16px;background:linear-gradient(90deg,var(--card) 25%,var(--bg) 50%,var(--card) 75%);background-size:200%;animation:sh 1.2s infinite}
 @keyframes sh{to{background-position:-200% 0}}
-#splash{position:fixed;inset:0;z-index:20;background:#0d0a1f;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px;color:#f0edff;transition:opacity .4s}
+#splash{position:fixed;inset:0;z-index:20;background:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px;color:#1a1440;transition:opacity .4s}
 #splash.h{opacity:0;pointer-events:none}
 .eq{display:flex;gap:6px;align-items:flex-end;height:56px}
 .eq i{width:8px;height:100%;border-radius:4px;background:linear-gradient(#ff3d81,#ffb547);animation:eq 1s ease-in-out infinite;transform-origin:bottom}
@@ -127,6 +127,24 @@ nav button span{font-size:22px}nav button.a{color:var(--a1)}
 .ranges button{min-height:54px;border-radius:14px;border:1px solid rgba(127,127,170,.35);background:var(--card);color:var(--tx);font:600 14px Sora,sans-serif}
 .ranges button:active{background:linear-gradient(135deg,var(--a1),var(--a2));color:#fff;transform:scale(.96)}
 @media(prefers-reduced-motion:reduce){.brand,.wave i{animation:none}}
+/* ---- new-story circles ---- */
+.circles{display:flex;gap:12px;overflow-x:auto;padding:14px 16px 0;scrollbar-width:none}.circles::-webkit-scrollbar{display:none}
+.circles button{flex:none;width:72px;border:0;background:0;color:var(--tx);font:500 12px Hind;padding:0}
+.ci{display:block;width:70px;height:70px;margin:0 auto 4px;padding:3px;border-radius:50%;background:rgba(127,127,170,.3)}
+.ci.new{background:conic-gradient(#ff3d81,#ffb547,#b06cff,#ff3d81)}
+.ci img{width:64px;height:64px;border-radius:50%;object-fit:cover;border:3px solid var(--bg);display:block}
+.circles span.nm{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* ---- polish ---- */
+.banner{border:1px solid rgba(127,127,170,.16);text-align:center}
+[data-t=light] .row,[data-t=light] .info div,[data-t=light] .about,[data-t=light] .ranges button{box-shadow:0 4px 14px rgba(60,40,130,.08)}
+[data-t=light] nav{box-shadow:0 -4px 18px rgba(60,40,130,.1)}
+h2{letter-spacing:-.01em}
+.surprise{display:block;width:calc(100% - 32px);margin:14px 16px 0;padding:13px;border:1.5px dashed var(--a1);border-radius:16px;background:0;color:var(--a1);font:600 15px Hind}
+.row>div{flex:1;min-width:0}
+.bar i{width:100%}
+.bar.live i{width:65%;background:linear-gradient(90deg,var(--a1),var(--a2),var(--a1));background-size:200% 100%;animation:grow 2.4s ease-in-out infinite alternate,flow 1.6s linear infinite}
+@keyframes grow{from{width:40%}to{width:85%}}
+@media(prefers-reduced-motion:reduce){.bar.live i{animation:none}}
 </style>
 </head>
 <body>
@@ -136,9 +154,10 @@ nav button span{font-size:22px}nav button.a{color:var(--a1)}
 <nav>
   <button data-tab="home" class="a"><span>⌂</span>Home</button>
   <button data-tab="explore"><span>⌕</span>Explore</button>
+  <button data-tab="library"><span>♥</span>Library</button>
   <button data-tab="profile"><span>☺</span>Profile</button>
 </nav>
 <script>setTimeout(()=>document.getElementById("splash").classList.add("h"),10000)</script>
-<script src="/static/app.js?v=4"></script>
+<script src="/static/app.js?v=8"></script>
 </body>
 </html>
