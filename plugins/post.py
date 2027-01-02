@@ -28,10 +28,12 @@ def pages(s, size, howto="", start=1):
     L = [(max(a, start), b) for a, b in batches(s, size) if b >= start]; out = []
     for i in range(0, len(L), PER_POST):
         part = L[i:i + PER_POST]
-        btns = [{"text": f"EP {a} – {b}" if a != b else f"EP {a}", "url": link(a, b), "style": "primary"} for a, b in part]
+        pr, fl = K.story_price(s), K.free_last(s)
+        btns = [{"text": ("🔒 " if pr and a > fl else "") + (f"EP {a} – {b}" if a != b else f"EP {a}"), "url": link(a, b), "style": "primary"} for a, b in part]
         rows = [btns[j:j + 2] for j in range(0, len(btns), 2)]
         xa, xb, xn = K.ep_info(K.extras(s))
         if xn and i + PER_POST >= len(L): rows.append([{"text": f"💎 Extra EP {xa} – {xb}", "url": link(xa, xb), "style": "success"}])
+        if pr: rows.append([{"text": f"🔓 Unlock All · ₹{pr:g}", "url": f"https://t.me/{C.BOT_USERNAME}?start=buy_{s['_id']}", "style": "success"}])
         if howto: rows.append([{"text": sc("📖 How To Open Episodes"), "url": howto, "style": "success"}])
         cap = f"🎧 <b>{html.escape(s['name'])}</b>\n\n<blockquote>📚 {sc('Episodes')} {part[0][0]} – {part[-1][1]}\n👇 {sc('Choose your episodes below')}</blockquote>"
         out.append((cap, {"inline_keyboard": rows}))

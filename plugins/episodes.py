@@ -21,9 +21,11 @@ async def range_menu(target, code, page=0, edit=False, card=False):
         return await (K.bot.send_message(target, T("📭 No parts are available for this story yet.")) if isinstance(target, int) else target.reply(T("📭 No parts are available for this story yet.")))
     a, b, n = ep_info(K.public(s)); starts = list(range(a, b + 1, CHUNK)); pages = (len(starts) + PER_PAGE - 1) // PER_PAGE
     page = max(0, min(page, pages - 1)); cur = starts[page * PER_PAGE:(page + 1) * PER_PAGE]
+    uid = target if isinstance(target, int) else target.chat.id
+    shut = K.story_price(s) and not await K.bought(uid, code) and not await K.perk(uid, "skipver"); fl = K.free_last(s)
     rows, row = [], []
     for x in cur:
-        y = min(x + CHUNK - 1, b); row.append(B(f"{x}-{y}" if y != x else str(x), f"gx:{code}:{x}-{y}", raw=True))
+        y = min(x + CHUNK - 1, b); row.append(B(("🔒 " if shut and x > fl else "") + (f"{x}-{y}" if y != x else str(x)), f"gx:{code}:{x}-{y}", raw=True))
         if len(row) == 2: rows.append(row); row = []
     if row: rows.append(row)
     c = ":c" if card else ""

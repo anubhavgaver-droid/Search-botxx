@@ -75,6 +75,7 @@ async def request(uid, code, idx, rng=None):
         if wanted and all(b.get("x") for b in wanted):           # only extra episodes: pay, never verification
             if not await K.has_extra(uid, code): return await K.extra_prompt(uid, s)
             return await deliver_all(uid, code, rng)
+        if K.story_price(s): return await deliver_all(uid, code, rng)          # priced story: free episodes + lock, no verification
         kind = kind_of(s); stage = 0 if await K.bought(uid, code) else await need_stage(uid, kind)         # ONE verification covers all parts; buyers skip it
         if stage: return await ask_verify(uid, code, FULL, stage=stage, kind=kind, rng=rng)
         return await deliver_all(uid, code, rng)
@@ -169,6 +170,10 @@ async def deliver(uid, code, idx, batch=None, free=False):
     s = await S.find_one({"_id": code}); b = s["buttons"][idx]; f = CFG["files"]
     if b.get("x") and not await K.has_extra(uid, code):           # the last gate: a locked file is never copied without a purchase
         await K.extra_prompt(uid, s); return 0
+    if K.locked(s, b) and not await K.bought(uid, code) and not await K.perk(uid, "skipver"):
+        p = K.story_price(s)
+        await K.bot.send_message(uid, panel("🔒 " + T("Buy To Continue"), T("💳 Buy the full story for <b>₹{p}</b> to get every episode.", p=f"{p:g}")), parse_mode=H,
+                                 reply_markup=IK([[B(f"💳 Buy Story ₹{p:g}", "bs:" + code, style="success")]])); return 0
     if "u" in b:                                   # old link button: still works for stories made earlier
         return await K.bot.send_message(uid, f"🔗 {html.escape(b['t'])}", reply_markup=IK([[B("Open", u=b["u"])]]))
     if not (f["db"] or b.get("c")): return await K.bot.send_message(uid, T("❌ The DB channel is not set. Please contact the admin."), parse_mode=H)
@@ -211,14 +216,12 @@ async def deliver(uid, code, idx, batch=None, free=False):
 
 async def free_quota(uid, s, parts):
     """paid mode: (episodes this user may still take free, how many are blocked). Episodes taken before can be taken again."""
-    limit, key = K.free_limit(s), f"{uid}:{s['_id']}"
-    got = set((await K.FREEG.find_one({"_id": key}) or {}).get("got", [])); ok, blocked = [], 0
+    key = f"{uid}:{s['_id']}"; got, ok, blocked = [], [], 0          # free = the FIRST episodes that were set, the rest is locked
     for i in parts:
-        bt = s["buttons"][i]; k = f"{bt.get('n', i + 1)}-{bt.get('e') or bt.get('n', i + 1)}"
-        if k in got: ok.append(i)
-        elif len(got) < limit: got.add(k); ok.append(i)
-        else: blocked += 1
-    await K.FREEG.update_one({"_id": key}, {"$set": {"got": sorted(got), "uid": uid, "code": s["_id"], **({"hit": True} if blocked else {})}}, upsert=True)
+        bt = s["buttons"][i]
+        if K.locked(s, bt): blocked += 1
+        else: ok.append(i); got.append(f"{bt.get('n', i + 1)}-{bt.get('e') or bt.get('n', i + 1)}")
+    await K.FREEG.update_one({"_id": key}, {"$addToSet": {"got": {"$each": got}}, "$set": {"uid": uid, "code": s["_id"], **({"hit": True} if blocked else {})}}, upsert=True)
     return ok, blocked
 
 async def deliver_all(uid, code, rng=None):
@@ -239,7 +242,7 @@ async def deliver_all(uid, code, rng=None):
         gated = 1; parts, blocked = await free_quota(uid, s, [i for i in parts if i not in extra_parts]); parts += extra_parts
     async def buy_prompt():
         used = K.free_limit(s)
-        body = (T("🎁 You have used your <b>{n}</b> free episode(s) of this story.", n=used) if used else T("🔒 This story is paid."))
+        body = (T("🎁 Only the first <b>{n}</b> episode(s) of this story are free.", n=used) if used else T("🔒 This story is paid."))
         await K.bot.send_message(uid, panel("🔒 " + T("Buy To Continue"), body + "\n" + T("💳 Buy the full story for <b>₹{p}</b> to get every episode.", p=f"{price:g}"),
                                             T("Bought stories can be forwarded and are never deleted. New episodes are included.")), parse_mode=H,
                                  reply_markup=IK([[B(f"💳 Buy Story ₹{price:g}", "bs:" + code, style="success")]]))

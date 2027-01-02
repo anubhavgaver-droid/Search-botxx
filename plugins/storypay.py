@@ -319,7 +319,7 @@ async def admin_cb(c, q):
         if p[1] == "t":
             s = await S.find_one({"_id": code}); pay = dict(s.get("pay") or {})
             if not pay.get("on") and not pay.get("price"): return await q.answer(T("Set the price first."), show_alert=True)
-            pay["on"] = not pay.get("on"); await S.update_one({"_id": code}, {"$set": {"pay": pay}})
+            pay["on"] = not pay.get("on"); await S.update_one({"_id": code}, {"$set": {"pay": pay}}); K.CACHE.clear()
         if p[1] == "p": await q.answer(); return await prompt(uid, "spprice", T("✏️ Send the price in ₹ for this story, for example <code>49</code>."), code=code)
         return await edit(*await story_screen(code))
     if d == "sp:upi": return await edit(panel("🏦 UPI Details", T("UPI ID: <b>{u}</b>\nName: <b>{n}</b>", u=html.escape(cfg["upi"] or "not set"), n=html.escape(cfg["name"] or "not set")),
@@ -358,8 +358,10 @@ async def sp_input(m, s):
         if step == "spprice":
             if price <= 0: return await m.reply(T("❌ The price must be above 0."))
             await S.update_one({"_id": s["code"]}, {"$set": {"pay.on": True, "pay.price": price}})
+            K.CACHE.clear()          # the Mini App shows the new price at once
             return await m.reply(T("✅ Price set to ₹{p} and payment turned ON.", p=money(price)), reply_markup=IK([[B("💰 Payment", "sp:m:" + s["code"])]]))
         flt = {**SSF, "status": "completed"} if s["kind"] == "c" else {**SSF, "status": {"$ne": "completed"}}
+        K.CACHE.clear()
         r = await S.update_many(flt, {"$set": {"pay.on": True, "pay.price": price}} if price > 0 else {"$set": {"pay.on": False}})
         return await m.reply(T("✅ Done for {n} stories.", n=r.matched_count), reply_markup=IK([BACKB("sp:menu")]))
     back = IK([BACKB("sp:menu")])
