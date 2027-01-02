@@ -5,7 +5,6 @@ import core as K
 from core import (KB, NAV_ALL, NAV_FULL, NAV_CLOSE, NAV_NEXT, NAV_PAGES, NAV_PREV, PENDING, S, SEP, flow, find, keep, log,
                   names, send_parts, send_story, sr)
 from plugins.files import request
-from plugins import requests
 from ui import T
 
 CMDS = ["start", "admin", "addlog", "rmlog", "cancel", "addchat", "rmchat", "chats", "autodel", "setdb", "autorefresh"]
@@ -66,7 +65,7 @@ async def pm_search(c, m):
     res = await find(t, 30, 70)
     if not res:
         await log(f"#search_miss\n👤 {uid}\n💬 {t[:120]}")
-        return await m.reply(T("❌ No story found. Try a different spelling."), reply_markup=requests.button(uid, t))
+        return await m.reply(T("❌ No story found. Try a different spelling."))
     if len(res) == 1: return await send_story(m, res[0][2], auto=True)
     KB.pop(uid, None); sr[uid] = {"n": [x[0] for x in res], "p": 0}      # new results replace an old parts keyboard
     keep(await m.reply(T("🔎 {n} results found", n=len(res)), reply_markup=search_kb(uid)))

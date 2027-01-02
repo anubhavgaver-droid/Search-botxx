@@ -14,25 +14,22 @@ CHUNK, PER_PAGE = 10, 12
 async def _story(code):
     s = await S.find_one({"_id": code}, {"photo": 0}); return s
 
-async def range_menu(target, code, page=0, edit=False, card=False):
-    """card = True: only the buttons under the story card change, the card itself stays"""
+async def range_menu(target, code, page=0, edit=False):
     s = await _story(code)
-    if not s or not ep_info(K.public(s))[2]:
+    if not s or not ep_info(s)[2]:
         return await (K.bot.send_message(target, T("📭 No parts are available for this story yet.")) if isinstance(target, int) else target.reply(T("📭 No parts are available for this story yet.")))
-    a, b, n = ep_info(K.public(s)); starts = list(range(a, b + 1, CHUNK)); pages = (len(starts) + PER_PAGE - 1) // PER_PAGE
+    a, b, n = ep_info(s); starts = list(range(a, b + 1, CHUNK)); pages = (len(starts) + PER_PAGE - 1) // PER_PAGE
     page = max(0, min(page, pages - 1)); cur = starts[page * PER_PAGE:(page + 1) * PER_PAGE]
     rows, row = [], []
     for x in cur:
         y = min(x + CHUNK - 1, b); row.append(B(f"{x}-{y}" if y != x else str(x), f"gx:{code}:{x}-{y}", raw=True))
         if len(row) == 2: rows.append(row); row = []
     if row: rows.append(row)
-    c = ":c" if card else ""
-    nav = ([B("◀️ Prev", f"gr:{code}:{page - 1}{c}")] if page else []) + ([B("Next ▶️", f"gr:{code}:{page + 1}{c}")] if page + 1 < pages else [])
+    nav = ([B("◀️ Prev", f"gr:{code}:{page - 1}")] if page else []) + ([B("Next ▶️", f"gr:{code}:{page + 1}")] if page + 1 < pages else [])
     if nav: rows.append(nav)
     rows.append([B("✍️ Type My Range", "gc:" + code, style="primary")]); rows.append([B("📦 Send All", "ga:" + code, style="success")])
-    rows.append([B("⬅️ Back", "gb:" + code + c)] + ([] if card else [B("❌ Close", "gz:x", style="danger")]))
-    if card: return await K.tg("editMessageReplyMarkup", chat_id=target.chat.id, message_id=target.id, reply_markup=K._markup(IK(rows)))
-    txt = panel("🎯 " + s["name"][:40], T("🎞 Total episodes: <b>{n}</b>", n=K.ep_count(s["buttons"])), T("Pick a range 👇"))
+    rows.append([B("⬅️ Back", "gb:" + code), B("❌ Close", "gz:x", style="danger")])
+    txt = panel("🎯 " + s["name"][:40], T("🎞 Episodes available: <b>{a}</b> to <b>{b}</b>  ({n} files)", a=a, b=b, n=n), T("Pick a range 👇"))
     if isinstance(target, int): return await K.bot.send_message(target, txt, parse_mode=ParseMode.HTML, reply_markup=IK(rows))      # from a group: the menu goes to the user's private chat
     return await (target.edit_text(txt, reply_markup=IK(rows)) if edit else target.reply(txt, reply_markup=IK(rows)))
 
@@ -47,11 +44,9 @@ async def cb(c, q):
     if not s: return await q.answer(T("Story not found"), show_alert=True)
     if act == "gb":                                          # Back: Send All / Select Range
         a, b, n = ep_info(s); await q.answer()
-        if len(p) > 2 and q.message:                          # on the story card: put the two buttons back
-            return await K.tg("editMessageReplyMarkup", chat_id=q.message.chat.id, message_id=q.message.id, reply_markup=K._markup(K.story_kb(s)))
-        return await q.message.edit_text(panel("📖 " + s["name"][:50], T("🎞 Total episodes: <b>{n}</b>", n=K.ep_count(s["buttons"])), T("Choose 👇")),
+        return await q.message.edit_text(panel("📖 " + s["name"][:50], T("🎞 Episodes: <b>{a}</b> to <b>{b}</b>  ({n} files)", a=a, b=b, n=n), T("Choose 👇")),
                                          reply_markup=IK([[B(f"📦 Send All ({n})", "ga:" + code, style="success")], [B("🎯 Select Range", "gr:" + code, style="primary")], [B("❌ Close", "gz:x", style="danger")]]))
-    if q.message and q.message.chat and q.message.chat.type not in (ChatType.PRIVATE, ChatType.BOT) and act in ("ga", "gr"):
+    if q.message.chat.type not in (ChatType.PRIVATE, ChatType.BOT) and act in ("ga", "gr"):
         # tapped in a GROUP: everybody keeps seeing only the search card; the files / the range menu go to this user's private chat
         r = await K.tg("sendChatAction", chat_id=uid, action="typing")
         if not r.get("ok"): return await q.answer(url=f"https://t.me/{C.BOT_USERNAME}?start={act}_{code}")       # never started the bot: open it, it continues there
@@ -59,10 +54,7 @@ async def cb(c, q):
         return await (request(uid, code, FULL) if act == "ga" else range_menu(uid, code))
     if act == "ga": await q.answer(); return await request(uid, code, FULL)
     if act == "gr":
-        await q.answer()
-        page = int(p[2]) if len(p) > 2 and p[2] != "new" else 0
-        card = len(p) > 2 and (p[2] == "new" or p[-1] == "c")
-        return await range_menu(q.message or uid, code, page, edit=True, card=card and bool(q.message))
+        await q.answer(); return await range_menu(q.message, code, int(p[2]) if len(p) > 2 else 0, edit=True)
     if act == "gx":
         a, b = map(int, p[2].split("-")); await q.answer(); return await request(uid, code, FULL, rng=(a, b))
     if act == "gc":
