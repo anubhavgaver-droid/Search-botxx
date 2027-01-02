@@ -13,7 +13,7 @@ from plugins.growth import gt_input, GT_STEPS
 from plugins.broadcast import bc_capture, BC_STEPS
 from plugins.fsub import fj_input, FJ_STEPS
 
-CMDS = ["start", "admin", "addlog", "rmlog", "cancel", "addchat", "rmchat", "chats", "autodel", "setdb", "autorefresh", "premium", "broadcast", "following", "fsub", "request", "requests"]
+CMDS = ["start", "admin", "addlog", "rmlog", "cancel", "addchat", "rmchat", "chats", "autodel", "setdb", "autorefresh", "premium", "broadcast", "following", "fsub", "request", "requests", "post", "howto"]
 log_ = logging.getLogger(__name__)
 HINT = "\n\n" + T("❌ Send /cancel to stop.")
 SF = {"_id": {"$type": "string"}, "name": {"$exists": True}}      # only stories made by this bot
