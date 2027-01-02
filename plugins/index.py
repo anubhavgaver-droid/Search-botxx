@@ -71,7 +71,7 @@ async def finish(end_id):
     spans = K.number_files(parsed, lo, hi, start)                    # unnumbered files continue after the last episode
     s["buttons"], replaced, new_part = K.merge_eps(s["buttons"], [(a, z, fid) for (a, z), fid in zip(spans, files)])
     top = max(z for a, z in spans)
-    rel = max(s["released"], top)
+    rel = K.ep_count(s["buttons"]) or s["released"]
     await S.update_one({"_id": s["_id"]}, {"$set": {"buttons": s["buttons"], "released": rel, "total": K.new_total(s["status"], s["total"], top), "updated": time.time()}})
     K.bust(); K.touch(s["_id"])
     if new_part:
@@ -88,7 +88,8 @@ async def finish(end_id):
     if not ok: lines.append(T("⚠️ Some of the channel could not be read. Write <code>done</code> again if the count looks short."))
     if gaps: lines.append(T("⚠️ Missing numbers: {m}", m=", ".join(map(str, gaps)) + (" …" if len(gaps) == 20 else "")))
     await tell(panel("✅ " + s["name"][:40], "\n".join(lines)), s["_id"])
-    try: await K.bot.send_photo(C.OWNER_ID, s["photo"], caption=K.cap(await S.find_one({"_id": s["_id"]}), await K.FOL.count_documents({"code": s["_id"]})), reply_markup=K.story_kb(s, False))          # the story card as users see it now
+    try:
+        now = await S.find_one({"_id": s["_id"]}); await K.send_card(C.OWNER_ID, now, K.story_kb(now))          # the story card as users see it now
     except Exception: pass
 
 @Client.on_message(filters.channel & dbchat & filters.text)

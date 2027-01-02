@@ -1,4 +1,4 @@
-import aiohttp, asyncio, datetime, html, json, logging, time
+import aiohttp, asyncio, datetime, html, json, logging, socket, time
 from pyrogram import Client, filters
 from pyrogram.enums import ParseMode
 import config as C, core as K
@@ -16,18 +16,20 @@ def sfx(kind): return "" if kind == "verify" else "2"                           
 LAST = {"err": ""}          # why the last shorten() failed (shown in the admin Test button)
 _UA = {"User-Agent": "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36", "Accept": "application/json, text/plain, */*"}
 
-async def _get(url, params, total):
+async def _get(url, params, total, family=0):
     """browser-like request (many shorteners stall plain bot clients)"""
-    async with aiohttp.ClientSession(headers=_UA) as ses:
+    async with aiohttp.ClientSession(headers=_UA, connector=aiohttp.TCPConnector(family=family), trust_env=True) as ses:
         async with ses.get(url, params=params, timeout=aiohttp.ClientTimeout(total=total), allow_redirects=True) as r:
             return r.status, await r.text()
 
 async def shorten(url, v=None):
     v = v or CFG["verify"]; dom = v["domain"].replace("https://", "").replace("http://", "").strip("/")
-    for total in (20, 30):                                   # two tries: a slow shortener often answers the second time
-        try: status, txt = await _get(f"https://{dom}/api", {"api": v["key"], "url": url}, total)
+    # IPv4 first (many hosts have broken IPv6, which looks like a timeout), then any route, then one long try
+    for total, family in ((15, socket.AF_INET), (20, 0), (30, socket.AF_INET)):
+        try: status, txt = await _get(f"https://{dom}/api", {"api": v["key"], "url": url}, total, family)
         except asyncio.TimeoutError: LAST["err"] = T("Timeout: the shortener did not answer in {n} seconds. It is slow, down, or blocks the bot server.", n=total); continue
         except Exception as e: LAST["err"] = f"{type(e).__name__}: {e}"[:160]; continue
+        if status >= 500 or status == 429: LAST["err"] = f"HTTP {status}"; await asyncio.sleep(2); continue
         if status >= 400: LAST["err"] = f"HTTP {status}: {txt.strip()[:120]}"; continue
         try:
             j = json.loads(txt)
@@ -64,15 +66,22 @@ STOP = set()       # users who tapped "Stop Delivery"
 
 async def request(uid, code, idx, rng=None):
     """idx = FULL means many files: all of them, or only the episodes rng = (from, to)"""
+    from plugins.fsub import gate
+    if not await gate(uid, code, idx, rng): return          # force-subscribe channels first
     s = await S.find_one({"_id": code})
     if s and idx == FULL:
         if not any("f" in b for b in s["buttons"]): return await K.bot.send_message(uid, T("📭 No parts are available for this story yet."), parse_mode=H)
+        wanted = [b for b in s["buttons"] if "f" in b and (rng is None or (b.get("n", 0) <= rng[1] and (b.get("e") or b.get("n", 0)) >= rng[0]))]
+        if wanted and all(b.get("x") for b in wanted):           # only extra episodes: pay, never verification
+            if not await K.has_extra(uid, code): return await K.extra_prompt(uid, s)
+            return await deliver_all(uid, code, rng)
         kind = kind_of(s); stage = 0 if await K.bought(uid, code) else await need_stage(uid, kind)         # ONE verification covers all parts; buyers skip it
         if stage: return await ask_verify(uid, code, FULL, stage=stage, kind=kind, rng=rng)
         return await deliver_all(uid, code, rng)
     if not s or idx >= len(s["buttons"]): return await K.bot.send_message(uid, T("❌ File not found."), parse_mode=H)
     if "f" in s["buttons"][idx]:
         b = s["buttons"][idx]
+        if b.get("x"): return await deliver(uid, code, idx)       # deliver() checks the purchase
         if K.paid_mode() and K.story_price(s): return await deliver_all(uid, code, (b.get("n", idx + 1), b.get("e") or b.get("n", idx + 1)))       # priced story: free quota / purchase check
         kind = kind_of(s); stage = 0 if await K.bought(uid, code) else await need_stage(uid, kind)     # a bought story needs no verification
         if stage: return await ask_verify(uid, code, idx, stage=stage, kind=kind)
@@ -91,10 +100,16 @@ def step_bar(stage, steps): return "  ".join(("🟢" if i < stage else "🔵" if
 
 async def ask_verify(uid, code, idx, tok=None, stage=1, kind="verify", rng=None):
     v = CFG[kind]; sk = rid(); first = tok is None; tok = tok or rid() + rid(); steps = v["steps"]
+    wait = await K.bot.send_message(uid, T("⏳ Creating your link, please wait…"), parse_mode=H)
     short = await shorten(f"https://t.me/{C.BOT_USERNAME}?start=vf_{tok}_{sk}", v)
+    try: await wait.delete()
+    except Exception: pass
     if not short:
-        await K.log(f"#error\nCould not create a shortener link ({v['domain']}). Check the domain / API key.")
-        return await K.bot.send_message(uid, T("❌ The verification link could not be created right now. Please try again in a moment."), parse_mode=H)
+        await K.log(f"#error\nCould not create a shortener link ({v['domain']}). Reason: {LAST['err']}")
+        from plugins.fsub import PEND
+        PEND[uid] = (code, idx, rng)
+        return await K.bot.send_message(uid, T("❌ The verification link could not be created right now. Please try again in a moment."), parse_mode=H,
+                                        reply_markup=IK([[B("🔄 Try Again", "fjc")]]))
     now = time.time()
     if first:
         await K.VER.insert_one({"_id": tok, "uid": uid, "code": code, "idx": idx, "rng": rng, "steps": steps, "kind": kind, "step": stage, "sk": sk,
@@ -152,6 +167,8 @@ async def deliver(uid, code, idx, batch=None, free=False):
     """batch = a list: used by "full episodes" - the sent message ids go into it and no per-part notice is sent"""
     if batch is None: K.PENDING.pop(uid, None)
     s = await S.find_one({"_id": code}); b = s["buttons"][idx]; f = CFG["files"]
+    if b.get("x") and not await K.has_extra(uid, code):           # the last gate: a locked file is never copied without a purchase
+        await K.extra_prompt(uid, s); return 0
     if "u" in b:                                   # old link button: still works for stories made earlier
         return await K.bot.send_message(uid, f"🔗 {html.escape(b['t'])}", reply_markup=IK([[B("Open", u=b["u"])]]))
     if not (f["db"] or b.get("c")): return await K.bot.send_message(uid, T("❌ The DB channel is not set. Please contact the admin."), parse_mode=H)
@@ -160,6 +177,7 @@ async def deliver(uid, code, idx, batch=None, free=False):
     if await K.bought(uid, code): prem_fwd = prem_keep = True                      # a bought story: forwarding allowed, files stay
     protect = f["protect"] and not prem_fwd
     ttl = 0 if prem_keep else f["ttl_s"]
+    if b.get("x"): protect, ttl = True, 0                        # extra: no forwarding, but the buyer keeps it
     if free: protect, ttl = True, CFG["spay"].get("free_ttl_s", 300)          # a free episode: protected and deleted after a few minutes
     play, tok = {}, None                                    # premium streaming: file message id -> position in the player playlist
     if await K.perk(uid, "stream"):
@@ -210,10 +228,15 @@ async def deliver_all(uid, code, rng=None):
     s = await S.find_one({"_id": code}); f = CFG["files"]
     parts = [i for i, b in enumerate(s["buttons"]) if "f" in b and (rng is None or (b.get("n", i + 1) <= rng[1] and (b.get("e") or b.get("n", i + 1)) >= rng[0]))] if s else []
     if not parts: return await K.bot.send_message(uid, T("📭 No episodes found in this range."), parse_mode=H)
+    locked = []
+    if any(s["buttons"][i].get("x") for i in parts) and not await K.has_extra(uid, code):
+        locked = [i for i in parts if s["buttons"][i].get("x")]; parts = [i for i in parts if i not in locked]
+        if not parts: return await K.extra_prompt(uid, s)
     if not (f["db"] or any(s["buttons"][i].get("c") for i in parts)): return await K.bot.send_message(uid, T("❌ The DB channel is not set. Please contact the admin."), parse_mode=H)
     price = K.story_price(s); gated = blocked = 0
     if price and K.paid_mode() and not await K.bought(uid, code) and not await K.perk(uid, "skipver"):
-        gated = 1; parts, blocked = await free_quota(uid, s, parts)
+        extra_parts = [i for i in parts if s["buttons"][i].get("x")]          # already paid for: not part of the free quota
+        gated = 1; parts, blocked = await free_quota(uid, s, [i for i in parts if i not in extra_parts]); parts += extra_parts
     async def buy_prompt():
         used = K.free_limit(s)
         body = (T("🎁 You have used your <b>{n}</b> free episode(s) of this story.", n=used) if used else T("🔒 This story is paid."))
@@ -229,13 +252,13 @@ async def deliver_all(uid, code, rng=None):
         if gated: protect, ttl = True, CFG["spay"].get("free_ttl_s", 300)
         n0 = await K.bot.send_message(uid, T("📦 Sending <b>{n}</b> episodes in order. Please wait…", n=len(parts)), parse_mode=H,
                                       reply_markup=IK([[B("⏹ Stop Delivery", f"sx:{uid}", style="danger")]]) if len(parts) > 1 else None)
-        allids, sent, sent_ids = [n0.id], 0, []
+        allids, sent, sent_ids = [n0.id], 0, []; extra_ids = {}
         for i in parts:
             if uid in STOP: break
             got = []
             try: await deliver(uid, code, i, got, free=bool(gated))
             except Exception: logging.exception("deliver_all part")
-            allids += got; sent += 1 if got else 0
+            allids += got; sent += 1 if got else 0; extra_ids[i] = got
             if got: sent_ids.append(s["buttons"][i].get("e") or s["buttons"][i].get("n", i + 1))
             await asyncio.sleep(0.35)
         stopped = uid in STOP
@@ -252,10 +275,21 @@ async def deliver_all(uid, code, rng=None):
         if protect: lines.append(T("🛡 <b>Protected:</b> forwarding and saving are disabled"))
         head = T("✅ <b>{n}</b> — {x}/{y} episodes sent", n=html.escape(s["name"]), x=sent, y=len(parts))
         n = await K.bot.send_message(uid, head + ("\n\n" + bq("\n".join(lines)) if lines else "") + ("\n\n" + T("Please save the files before they are deleted.") if ttl else ""), parse_mode=H)
-        if ttl: await K.schedule_many(uid, allids + [n.id], ttl)
+        keep_ids = set()
+        for i in parts:
+            if s["buttons"][i].get("x"): keep_ids.update(extra_ids.get(i, []))
+        if ttl: await K.schedule_many(uid, [x for x in allids + [n.id] if x not in keep_ids], ttl)      # bought extra files stay
         await K.log(f"#file_open\n👤 {uid}\n📖 {s['name']} — {'FREE ' if gated else ''}{sent}/{len(parts)}")
     finally: RUNNING.discard(uid); STOP.discard(uid)
     if blocked: await buy_prompt()
+    if locked: await K.extra_prompt(uid, s)
+
+@Client.on_callback_query(filters.regex(r"^ex:"))
+async def extra_cb(c, q):
+    uid, code = q.from_user.id, q.data[3:]; s = await S.find_one({"_id": code})
+    a, b, n = K.ep_info(K.extras(s or {}))
+    if not n: return await q.answer(T("No extra episodes right now."), show_alert=True)
+    await q.answer(); await request(uid, code, FULL, rng=(a, b))
 
 @Client.on_callback_query(filters.regex(r"^sx:"))
 async def stop_cb(c, q):
