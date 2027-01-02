@@ -37,7 +37,8 @@ const t = k => T[L][k];
 
 const status = s => s.status === "completed" ? `<span class=done>${t("done")}</span>` : `<span class=on>${t("ongoing")}</span>`;
 const row = s => `<div class=row onclick="openStory('${s.id}')"><img loading=lazy src="${img(s.id)}">
-  <div><b>${esc(s.name)}</b><small>${esc(s.platform)} · ${esc(s.lang)}</small><br>${status(s)} <small>${cnt(s)} ${t("ep")}</small>${bar(s)}</div></div>`;
+  <div><b>${esc(s.name)}</b>${tag(s)}<small>${esc(s.platform)} · ${esc(s.lang)}</small><br>${status(s)} <small>${cnt(s)} ${t("ep")}</small>${bar(s)}</div></div>`;
+const tag = s => s.price ? ` <span class=lk>🔒 ₹${s.price}</span>` : "";       // paid stories
 const skeleton = `<div class=sk></div>`.repeat(5);
 const setTheme = x => {
   document.documentElement.dataset.t = x;
@@ -74,10 +75,11 @@ const dots = n => Array.from({ length: n }, (_, i) => `<i class="${i === 0 ? "a"
 const hero = list => `<div class=hero><div id=slider class=slider>${list.map(slide).join("")}</div><div id=dots class=dots>${dots(list.length)}</div></div>`;
 const rail = (list, rank) => `<div class=rail>${list.map((s, i) => rank
   ? `<div class=tr onclick="openStory('${s.id}')"><span class=rk>${i + 1}</span><img loading=lazy src="${img(s.id)}"></div>`
-  : `<div class=pc onclick="openStory('${s.id}')"><img loading=lazy src="${img(s.id)}"><b>${esc(s.name)}</b>${bar(s)}<small>${cnt(s)} ${t("ep")}</small></div>`).join("")}</div>`;
+  : `<div class=pc onclick="openStory('${s.id}')"><img loading=lazy src="${img(s.id)}"><b>${esc(s.name)}</b>${bar(s)}${tag(s)}<small>${cnt(s)} ${t("ep")}</small></div>`).join("")}</div>`;
 const section = (title, body, type, val) => `<div class=sh><h2>${title}</h2><a class=cat data-k="${type}" data-v="${val}">${t("seeAll")} ›</a></div>${body}`;
 const chips = c => {
   const all = [["status", "ongoing", `🔄 ${t("ongoingS")} · ${c.ongoing}`], ["status", "completed", `✅ ${t("doneS")} · ${c.completed}`],
+    ...(c.paid ? [["paid", "1", `🔒 ${L_("Paid", "पेड")} · ${c.paid}`]] : []),
     ...c.platform.map(([n, k]) => ["platform", n, `📺 ${n} · ${k}`])];
   return `<div class=cats>${all.map(([k, v, l]) => `<button class=cat data-k="${k}" data-v="${esc(v)}">${esc(l)}</button>`).join("")}</div>`;
 };
@@ -134,11 +136,11 @@ document.addEventListener("click", e => { const c = e.target.closest(".cat"); if
 
 async function explore(q = "", skip = 0) {
   if (!$("#q")) $("#view").innerHTML = `<input class=s id=q placeholder="${t("search")}" oninput="clearTimeout(timer);timer=setTimeout(()=>explore(this.value),300)"><div id=fb></div><div id=res></div>`;
-  const key = F.status || F.platform || F.lang || (F.sort ? t("trend") : "");
+  const key = (F.paid ? L_("Paid", "पेड") : "") || F.status || F.platform || F.lang || (F.sort ? t("trend") : "");
   $("#fb").innerHTML = key ? `<div class=fb>${t("filter")}: <b>${esc(F.status ? t(F.status === "ongoing" ? "ongoingS" : "doneS") : key)}</b><button onclick="clearF()">✕ ${t("clear")}</button></div>` : "";
   const res = $("#res");
   if (!skip) res.innerHTML = skeleton;
-  const qs = new URLSearchParams({ sort: F.sort || "new", skip, q, ...(F.status && { status: F.status }), ...(F.platform && { platform: F.platform }), ...(F.lang && { lang: F.lang }) });
+  const qs = new URLSearchParams({ sort: F.sort || "new", skip, q, ...(F.status && { status: F.status }), ...(F.platform && { platform: F.platform }), ...(F.lang && { lang: F.lang }), ...(F.paid && { paid: F.paid }) });
   const l = await api("stories?" + qs);
   const html = l.map(row).join("");
   if (!skip) res.innerHTML = l.length ? html : `<h2>${t("nf")}</h2>${q.trim() ? requestBox(q) : ""}`;
@@ -203,20 +205,24 @@ async function openStory(id) {
   let s;
   try { s = await api("story/" + id); } catch (e) { sh.innerHTML = `<div class=pad><h2>${t("err")}</h2><button class=go onclick="openStory('${id}')">${t("retry")}</button></div>`; return; }
   const tile = (label, value) => value ? `<div><small>${label}</small><b>${value}</b></div>` : "";
+  const shut = s.payon && !s.owned;                         // priced and not bought yet
   const ranges = [];                                        // same groups of 10 as Select Range in the bot
-  if (s.count) for (let a = s.first; a <= s.last; a += 10) { const b = Math.min(a + 9, s.last); ranges.push(`<button onclick="getRange('${id}',${a},${b})">${a === b ? a : a + " – " + b}</button>`); }
+  if (s.count) for (let a = s.first; a <= s.last; a += 10) { const b = Math.min(a + 9, s.last); ranges.push(`<button onclick="getRange('${id}',${a},${b})">${shut && a > s.freeLast ? "🔒 " : ""}${a === b ? a : a + " – " + b}</button>`); }
   sh.innerHTML = `<div class=cover><img src="${img(id)}" alt=""><div class=shade><span class=tag>${t(s.status === "completed" ? "done" : "ongoing")}</span><h1>${esc(s.name)}</h1></div></div>
     <div class=info>${tile("📺 " + L_("Platform", "प्लेटफ़ॉर्म"), esc(s.platform))}${tile("🌐 " + t("lang"), esc(s.lang))}${tile("📊 " + L_("Status", "स्थिति"), status(s))}
       ${tile("🎞 " + L_("Total episodes", "कुल एपिसोड"), s.eps || s.released)}${tile("👁 " + t("views"), s.views)}</div>
     <div style="margin:12px 16px 0">${bar(s)}</div>
     <div style="margin:12px 16px 0"><button id=fol class="fol ${s.following ? "a" : ""}" data-on="${s.following ? 1 : 0}" onclick="toggleFollow('${id}')">${folLabel(s.following)}</button></div>
     ${s.desc ? `<div class=about>${esc(s.desc)}</div>` : ""}
+    ${shut ? `<div class=about><b>🔒 ${L_("Paid story", "पेड स्टोरी")}: ₹${s.price}</b><br><small>${s.freeLast ? `EP ${s.first} – ${s.freeLast} ${L_("free", "फ्री")}` : ""}</small>
+      <button class=go onclick="buyStory('${id}')">🔓 ${L_("Unlock all episodes", "सारे एपिसोड खोलें")} · ₹${s.price}</button></div>` : ""}
     ${s.extra ? `<div class=about><b>💎 ${L_("Extra episodes", "एक्स्ट्रा एपिसोड")}: EP ${s.extra.first}${s.extra.last > s.extra.first ? " – " + s.extra.last : ""}</b>
       ${s.extra.owned ? `<button class=go onclick="getRange('${id}',${s.extra.first},${s.extra.last})">📥 ${L_("Get extra episodes", "एक्स्ट्रा एपिसोड पाएँ")}</button>`
       : s.extra.price ? `<button class=go onclick="buyExtra('${id}')">🔒 ${L_("Unlock for", "अनलॉक करें")} ₹${s.extra.price}</button>` : ""}</div>` : ""}
     ${ranges.length ? `<h2>${L_("Tap your range", "अपनी रेंज चुनें")}</h2><div class=ranges>${ranges.join("")}</div>
       <div class=getbar><button class=getep onclick="getEpisodes('${id}','ga')">📦 ${t("sendAll")}</button></div>` : ""}`;
 }
+function buyStory(id) { tg.openTelegramLink(`${me.bot}?start=buy_${id}`); setTimeout(() => tg.close(), 250); }
 function buyExtra(id) { tg.openTelegramLink(`${me.bot}?start=buyx_${id}`); setTimeout(() => tg.close(), 250); }
 function getRange(id, a, b) { tg.openTelegramLink(`${me.bot}?start=gx_${id}_${a}-${b}`); setTimeout(() => tg.close(), 250); }
 const folLabel = on => on ? L_("✓ In My Library", "✓ लाइब्रेरी में है") : L_("➕ Add to My Library", "➕ लाइब्रेरी में जोड़ें");
