@@ -260,6 +260,8 @@ def story_kb(s, *_):
     """Send All + Select Range, and one more button when the story has extra (paid) episodes"""
     code = s["_id"]; rows = []
     if ep_count(s.get("buttons", [])): rows.append([B("📦 Send All", "ga:" + code, style="success"), B("🎯 Select Range", f"gr:{code}:new", style="primary")])
+    pr = story_price(s)
+    if pr: rows.append([B(f"🔓 Unlock All Episodes · ₹{pr:g}", "bs:" + code, style="success")])
     lab = extra_label(s)
     if lab:
         p = float(s.get("extra_price") or 0)
@@ -282,7 +284,9 @@ def rich_card(s, head=None):
     if total: rows.append(("🎞 Episodes", str(total)))
     if extra_label(s): rows.append(("💎 Extra", extra_label(s) + (f" · ₹{float(s['extra_price']):g}" if s.get("extra_price") else "")))
     pr = story_price(s)
-    if pr and paid_mode(): rows.append(("💳 Price", f"₹{pr:g} ({free_limit(s)} {sc('free')})"))
+    if pr:
+        fl = free_last(s)
+        rows.append(("🔒 Price", f"₹{pr:g}" + (f" · EP {ep_info(public(s))[0]}–{fl} {sc('free')}" if fl else "")))
     rows.append(("👁 Views", compact(s.get("views", 0))))
     out.append("<table bordered striped>" + "".join(f"<tr><th align=\"left\">{sc(k)}</th><td>{v}</td></tr>" for k, v in rows) + "</table>")
     d = s.get("desc") or ""
@@ -537,14 +541,22 @@ def verify_active():
     v = CFG["verify"]; return bool(v["on"] and v["domain"] and v["key"])
 
 def paid_mode():
-    """verification OFF + paid mode ON: priced stories give a few free episodes, the rest needs a purchase"""
-    return bool(CFG["spay"]["on"] and not verify_active())      # exactly two modes: verification ON -> verification, OFF -> a few free episodes, then buy the story
+    """Story Payments ON: a PRICED story opens its first free episodes, the rest is locked. Stories without a price work as before"""
+    return bool(CFG["spay"]["on"])
 
 def story_price(s):
     p = s.get("pay") or {}; return float(p["price"]) if CFG["spay"]["on"] and p.get("on") and p.get("price") else 0.0
 
 def free_limit(s):
     p = s.get("pay") or {}; return int(p["free"]) if p.get("free") is not None else int(CFG["spay"].get("free_n", 2))
+
+def free_last(s):
+    """number of the last free episode of a priced story (0 = none is free)"""
+    nums = sorted(_nums(b for b in s.get("buttons", []) if not b.get("x"))); n = free_limit(s)
+    return nums[:n][-1] if n > 0 and nums else 0
+
+def locked(s, b):
+    return bool(story_price(s) and not b.get("x") and (b.get("n") or 0) > free_last(s))
 
 def new_total(status, old, last):
     """ongoing = endless (total stays 0, shown as ∞); completed = the typed total, at least the last episode"""

@@ -26,10 +26,15 @@ def verify(init):
 
 def out(x): x["id"] = str(x.pop("_id")); return x
 
+def card(x):
+    """a story for lists: only the price is taken from the payment settings"""
+    price = K.story_price(x); x.pop("pay", None); x.pop("extra_price", None); x["price"] = price
+    return out(x)
+
 async def api_list(r):
     q, sort = r.query.get("q", ""), r.query.get("sort", "new")
     skip = max(0, min(int(r.query.get("skip", 0) or 0), 5000)) if not q else 0
-    flt = {k: r.query.get(k, "") for k in ("status", "platform", "lang") if r.query.get(k)}      # category filters
+    flt = {k: r.query.get(k, "") for k in ("status", "platform", "lang", "paid") if r.query.get(k)}      # category filters
     ck = f"{sort}:{skip}:{sorted(flt.items())}"
     hit = K.CACHE.get(ck) if not q else None
     if hit and time.time() - hit[0] < 15: return J(hit[1])
@@ -37,10 +42,11 @@ async def api_list(r):
         f = {"_id": {"$in": [x[2] for x in await K.find(q, 50, 60)]}}
     else: f = {"_id": {"$type": "string"}, "name": {"$exists": True}}
     if flt.get("status") in ("ongoing", "completed"): f["status"] = flt["status"]
+    if flt.get("paid"): f["pay.on"], f["pay.price"] = True, {"$gt": 0}
     for k in ("platform", "lang"):
         if flt.get(k): f[k] = flt[k]
     cur = K.S.find(f, {"buttons": 0, "photo": 0}).sort("views" if sort == "trending" else "updated", -1).skip(skip).limit(PAGE)
-    data = [out(x) async for x in cur]
+    data = [card(x) async for x in cur]
     if not q: K.CACHE[ck] = (time.time(), data)
     return J(data)
 
@@ -50,7 +56,7 @@ async def api_home(r):
     if hit and time.time() - hit[0] < 20: return J(hit[1])
     base = {"_id": {"$type": "string"}, "name": {"$exists": True}}; proj = {"buttons": 0, "photo": 0, "desc": 0}
     async def get(extra, sort, n):
-        return [out(x) async for x in K.S.find({**base, **extra}, proj).sort(sort, -1).limit(n)]
+        return [card(x) async for x in K.S.find({**base, **extra}, proj).sort(sort, -1).limit(n)]
     allx, trending = await get({}, "updated", PAGE), await get({}, "views", 10)
     ongoing, completed = await get({"status": "ongoing"}, "updated", 12), await get({"status": "completed"}, "updated", 12)
     # slider: the 2 newest + 2 random picks from trending / ongoing / completed, so it keeps changing
@@ -65,6 +71,7 @@ async def api_home(r):
                                     {"$sort": {"n": -1}}, {"$limit": 10}]).to_list(10)
         return [[x["_id"], x["n"]] for x in rows]
     cats = {"platform": await top("platform"), "lang": await top("lang"),
+            "paid": await K.S.count_documents({**base, "pay.on": True, "pay.price": {"$gt": 0}}) if K.CFG["spay"]["on"] else 0,
             "ongoing": await K.S.count_documents({**base, "status": "ongoing"}), "completed": await K.S.count_documents({**base, "status": "completed"})}
     data = {"featured": feat, "trending": trending, "ongoing": ongoing, "completed": completed, "all": allx, "cats": cats}
     K.CACHE["home"] = (time.time(), data)
@@ -77,6 +84,7 @@ async def api_story(r):
     s["first"], s["last"], s["count"] = K.ep_info(K.public(s)); s["eps"] = K.ep_count(s["buttons"])
     price = s.pop("extra_price", 0); uu = verify(r.headers.get("X-Init", ""))
     s["extra"] = {"first": xa, "last": xb, "price": price, "owned": bool(uu) and await K.has_extra(uu["id"], r.match_info["c"])} if xn else None
+    s["freeLast"] = K.free_last(s)
     s["buttons"] = []        # read the episodes BEFORE dropping them; the Mini App shows ranges
     u = verify(r.headers.get("X-Init", ""))
     s["following"] = bool(u) and await K.is_following(u["id"], r.match_info["c"])
@@ -99,8 +107,8 @@ async def api_library(r):
     u = verify(r.headers.get("X-Init", ""))
     if not u: return J({}, status=401)
     codes = [x["code"] async for x in K.FOL.find({"uid": u["id"]}, {"code": 1}).sort("at", -1).limit(100)]
-    by = {x["_id"]: x async for x in K.S.find({"_id": {"$in": codes}}, {"buttons": 0, "photo": 0, "desc": 0, "pay": 0})}
-    return J([out(by[c]) for c in codes if c in by])
+    by = {x["_id"]: x async for x in K.S.find({"_id": {"$in": codes}}, {"buttons": 0, "photo": 0, "desc": 0})}
+    return J([card(by[c]) for c in codes if c in by])
 
 async def api_request(r):
     u = verify(r.headers.get("X-Init", ""))
