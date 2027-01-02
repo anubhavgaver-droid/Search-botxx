@@ -152,8 +152,50 @@ def number_files(parsed, lo=None, hi=None, start=0):
 
 def ep_label(a, b): return f"EP {a}" if a == b else f"EP {a} to {b}"
 
+def public(s): return {**s, "buttons": [b for b in s.get("buttons", []) if not b.get("x")]}
+def extras(s): return {**s, "buttons": [b for b in s.get("buttons", []) if b.get("x")]}
+
+def _nums(buttons):
+    out = set()
+    for b in buttons:
+        if "f" in b and b.get("n") is not None: out.update(range(b["n"], (b.get("e") or b["n"]) + 1))
+    return out
+
+def ep_count(buttons): return len(_nums(b for b in buttons if not b.get("x")))     # public episodes only
+
+def merge_extra(buttons, items):
+    """files from an Extra topic: locked (x=True). An episode that is already public stays public. -> (buttons, new labels)"""
+    pub = _nums(b for b in buttons if not b.get("x")); out = list(buttons); fresh = []
+    have = {(b.get("n"), b.get("e") or b.get("n")): b for b in out if b.get("x")}
+    for a, z, fid, *sr in items:
+        if pub & set(range(a, z + 1)): continue
+        b = have.get((a, z))
+        if b is None:
+            b = have[(a, z)] = {"t": ep_label(a, z), "n": a, "f": [fid], "x": True}
+            if z > a: b["e"] = z
+            out.append(b); fresh.append(b["t"])
+        else: b["f"] = [fid]
+        if sr and sr[0]: b["c"] = sr[0]
+    return sorted(out, key=lambda b: b.get("n") or 0), fresh
+
+async def has_extra(uid, code):
+    return await bought(uid, code) or bool(await BUY.find_one({"_id": f"{uid}:x:{code}"}, {"_id": 1}))
+
+def extra_label(s):
+    a, b, n = ep_info(extras(s))
+    return (f"EP {a}" if a == b else f"EP {a} – {b}") if n else ""
+
+async def extra_prompt(uid, s):
+    p = float(s.get("extra_price") or 0)
+    body = T("🎧 <b>{n}</b>\n🔒 Extra episodes: <b>{r}</b>\n💰 Price: <b>₹{p}</b>", n=html.escape(s["name"]), r=extra_label(s), p=f"{p:g}")
+    await bot.send_message(uid, panel("💎 Extra Episodes", body, T("Early access. These episodes may become free later.")),
+                           reply_markup=IK([[B(f"💳 Unlock ₹{p:g}", "bs:x:" + s["_id"], style="success")]]) if p else None)
+
 def merge_eps(buttons, items):
     """items = [(first, last, message_id)] -> (buttons, number of replaced files, [labels of new episodes]). Same first/last = same episode: the new file replaces the old one"""
+    coming = set()
+    for a, z, *_ in items: coming.update(range(a, z + 1))
+    buttons = [b for b in buttons if not (b.get("x") and coming & _nums([b]))]       # added as public: the lock goes away
     have = {(b.get("n"), b.get("e") or b.get("n")): b for b in buttons if "f" in b and b.get("n") is not None}
     others = [b for b in buttons if not ("f" in b and b.get("n") is not None)]
     touched, replaced, fresh = set(), 0, []
@@ -204,9 +246,9 @@ def cap(s, followers=0):
     if s.get("platform"): stats.append("📺 " + h(s["platform"]))
     if s.get("lang"): stats.append("🌐 " + h(s["lang"]))
     out.append("  ".join(stats))
-    L = []
-    if n: L.append(T("🎞 <b>Episodes:</b> EP {a} to EP {b}  ({n} files)", a=a, b=b, n=n) + ("  ·  ∞" if not done else (f"  ·  {t}" if t > b else "")))
-    elif t: L.append(T("🎞 <b>Episodes:</b> {r}/{t}", r=r, t=t))
+    L = []; total = ep_count(s.get("buttons", []))
+    if total: L.append(T("🎞 <b>Episodes:</b> {n}", n=total))
+    if extra_label(s): L.append(T("💎 <b>Extra:</b> {r}", r=extra_label(s)))
     pr = story_price(s)
     if pr and paid_mode():
         L.append(T("🎁 <b>First {n} free</b> · Full story ₹{p}", n=free_limit(s), p=f"{pr:g}") if paid_mode() else T("💳 <b>Full story unlock:</b> ₹{p}", p=f"{pr:g}"))
@@ -215,10 +257,14 @@ def cap(s, followers=0):
     return txt + (f"\n\n{bq('📖 ' + h(d), True)}" if d else "")
 
 def story_kb(s, *_):
-    """only two buttons on a story card: Send All and Select Range"""
-    code = s["_id"]
-    if not ep_info(s)[2]: return None
-    return IK([[B("📦 Send All", "ga:" + code, style="success"), B("🎯 Select Range", f"gr:{code}:new", style="primary")]])
+    """Send All + Select Range, and one more button when the story has extra (paid) episodes"""
+    code = s["_id"]; rows = []
+    if ep_count(s.get("buttons", [])): rows.append([B("📦 Send All", "ga:" + code, style="success"), B("🎯 Select Range", f"gr:{code}:new", style="primary")])
+    lab = extra_label(s)
+    if lab:
+        p = float(s.get("extra_price") or 0)
+        rows.append([B(f"💎 Extra {lab}" + (f" · ₹{p:g}" if p else ""), "ex:" + code, style="primary")])
+    return IK(rows) if rows else None
 
 async def card_kb(s, uid=None, following=None): return story_kb(s)
 
@@ -232,11 +278,9 @@ def rich_card(s, head=None):
     if s.get("platform"): rows.append(("📺 Platform", h(s["platform"])))
     if s.get("lang"): rows.append(("🌐 Language", h(s["lang"])))
     rows.append(("📊 Status", sc("✅ Completed" if s["status"] == "completed" else "🔥 Ongoing")))
-    if n:
-        rows.append(("🎞 Episodes", f"EP {a} – EP {b}"))
-        rows.append(("📁 Files", str(n)))
-    elif s.get("total"): rows.append(("🎞 Episodes", f"{s.get('released', 0)}/{s['total']}"))
-    if s.get("new_at") and s.get("new_label") and time.time() - s["new_at"] < 3 * 86400: rows.append(("🆕 New", h(s["new_label"])))
+    total = ep_count(s.get("buttons", [])) or s.get("released", 0)
+    if total: rows.append(("🎞 Episodes", str(total)))
+    if extra_label(s): rows.append(("💎 Extra", extra_label(s) + (f" · ₹{float(s['extra_price']):g}" if s.get("extra_price") else "")))
     pr = story_price(s)
     if pr and paid_mode(): rows.append(("💳 Price", f"₹{pr:g} ({free_limit(s)} {sc('free')})"))
     rows.append(("👁 Views", compact(s.get("views", 0))))
@@ -316,7 +360,7 @@ def parts_markup(s, page=0, all_=False):
 async def send_parts(m, s, page=0, all_=False, note=None):
     a, b, n = ep_info(s)
     if not n: return await m.reply(T("📭 No parts are available for this story yet."), parse_mode=ParseMode.HTML)
-    return await m.reply(panel("📖 " + s["name"][:50], T("🎞 Episodes: <b>{a}</b> to <b>{b}</b>  ({n} files)", a=a, b=b, n=n), T("Choose 👇")), parse_mode=ParseMode.HTML,
+    return await m.reply(panel("📖 " + s["name"][:50], T("🎞 Total episodes: <b>{n}</b>", n=ep_count(s["buttons"])), T("Choose 👇")), parse_mode=ParseMode.HTML,
                          reply_markup=IK([[B(f"📦 Send All ({n})", "ga:" + s["_id"], style="success")], [B("🎯 Select Range", "gr:" + s["_id"], style="primary")], [B("❌ Close", "gz:x", style="danger")]]))
 
 async def _old_send_parts(m, s, page=0, all_=False, note=None):
@@ -414,7 +458,7 @@ async def notify_followers(code, labels, rng=None):
     s = await S.find_one({"_id": code}, {"photo": 0})
     if not s or not labels: return
     names = "\n".join(T("🆕 <b>{l}</b>", l=html.escape(x)) for x in labels[:6]) + (T("\n… and {n} more", n=len(labels) - 6) if len(labels) > 6 else "")
-    text = panel("🔔 New Episode Added", f"🎧 <b>{html.escape(s['name'])}</b>\n{names}\n" + T("🎞 Episodes: {r}/{t}", r=s["released"], t=s["total"]),
+    text = panel("🔔 New Episode Added", f"🎧 <b>{html.escape(s['name'])}</b>\n{names}\n" + T("🎞 Total episodes: {n}", n=s["released"]),
                  T("You get this because you follow this story."))
     kb = {"inline_keyboard": ([[{"text": sc("▶️ Play " + (labels[0] if len(labels) == 1 else "New Episodes")), "style": "success", "url": f"https://t.me/{C.BOT_USERNAME}?start=gx_{code}_{rng[0]}-{rng[1]}"}]] if rng else [])
                               + [[{"text": sc("📖 Open Story"), "style": "primary", "callback_data": "st:" + code}],
@@ -628,7 +672,7 @@ def notice(s, kind):
     if s.get("platform"): L.append(T("📺 <b>Platform:</b> {p}", p=h(s["platform"])))
     if s.get("lang"): L.append(T("🌐 <b>Language:</b> {l}", l=h(s["lang"])))
     L.append(T("📊 <b>Status:</b> {s}", s=sc(state)))
-    if n: L.append(T("🎞 <b>Episodes:</b> {a} to {b}  ({n} files)", a=a, b=b, n=n))
+    if ep_count(s["buttons"]): L.append(T("🎞 <b>Episodes:</b> {n}", n=ep_count(s["buttons"])))
     elif s["total"]: L.append(T("🎞 <b>Episodes:</b> {r}/{t}", r=s["released"], t=s["total"]))
     if kind != "new" and s["buttons"]: L.append(T("🆕 <b>Latest:</b> {x}", x=h(s["buttons"][-1]["t"])))
     head = sc("🆕 New Story Added!" if kind == "new" else "🔔 New Update!")
