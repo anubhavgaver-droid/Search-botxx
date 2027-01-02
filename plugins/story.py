@@ -1,4 +1,4 @@
-import asyncio, html, re, time
+import asyncio, html, logging, re, time
 from pyrogram import Client, filters
 from pyrogram.enums import ParseMode
 from pyrogram.types import ReplyKeyboardMarkup, ReplyKeyboardRemove
@@ -14,6 +14,7 @@ from plugins.broadcast import bc_capture, BC_STEPS
 from plugins.fsub import fj_input, FJ_STEPS
 
 CMDS = ["start", "admin", "addlog", "rmlog", "cancel", "addchat", "rmchat", "chats", "autodel", "setdb", "autorefresh", "premium", "broadcast", "following", "fsub"]
+log_ = logging.getLogger(__name__)
 HINT = "\n\n" + T("❌ Send /cancel to stop.")
 SF = {"_id": {"$type": "string"}, "name": {"$exists": True}}      # only stories made by this bot
 ADM = IK([[B("➕ Add / Update Story", "add")], [B("📚 Manage Stories", "mng")], [B("🔐 Verification", "vf:menu")],
@@ -149,13 +150,23 @@ async def flow_media(c, m):
                 sp = K.ep_span(fname, m.caption or "")
                 files.append({"m": r["result"]["message_id"], "n": sp[0] if sp else None, "e": sp[1] if sp else None, "fn": fname})
             else: files.append(r["result"]["message_id"])
-            txt = T("📎 {n} file(s) saved. Send more or tap ✅ Done.", n=len(files))
-            if s.get("cm"):
-                try: return await s["cm"].edit_text(txt)
-                except Exception: pass
-            s["cm"] = await m.reply(txt)
+            if not s.get("prog") or s["prog"].done(): s["prog"] = asyncio.create_task(progress(uid, s, files))
     finally:
         s["pend"] -= 1
+
+async def progress(uid, s, files):
+    """ONE progress message, updated at most every 5 seconds: a reply or edit per file gets the bot FloodWait"""
+    shown = 0
+    while shown != len(files):
+        if not shown: await asyncio.sleep(2)
+        if st.get(uid) is not s or s["d"].get("_f") is not files: return       # Done / Cancel was tapped
+        n = len(files); txt = T("📎 {n} file(s) saved. Send more or tap ✅ Done.", n=n)
+        try:
+            if s.get("cm"): await s["cm"].edit_text(txt)
+            else: s["cm"] = await K.bot.send_message(uid, txt)
+        except Exception as e: log_.warning("progress message: %s", type(e).__name__)      # never send a second message instead
+        shown = n
+        await asyncio.sleep(5)          # the task stays alive, so the next update is at least 5 s later
 
 async def finish_files(uid):
     """all files are in the DB channel: count them, read the first / last episode numbers, save, tell the followers"""
