@@ -36,6 +36,7 @@ CFG = {"autodel": 86400,        # SECONDS after which search results are deleted
                 "paid_mode": False, "free_n": 5, "free_ttl_s": 300,      # verification OFF + paid mode ON: N free episodes per story, then buy
                 "imap": {"on": False, "email": "", "pw": "", "sender": "", "unique": True, "expire_m": 10}},      # expire_m = minutes after the order in which the payment mail is accepted
        "growth": {"refer": {"on": False, "hours": 12, "max": 30}, "sod": {"on": False, "hour": 20, "last": "", "code": ""}},     # refer & earn, story of the day
+       "fsub": {"ch": [None, None, None, None]},          # 4 force-subscribe slots: {"id","title","link","mode": "normal"|"request"}
        "autorefresh": True}                                  # edit old group/channel posts when a story changes
 
 async def save_cfg(key): await SET.update_one({"_id": key}, {"$set": {"v": CFG[key]}}, upsert=True)
@@ -213,30 +214,64 @@ def cap(s, followers=0):
     d = s.get("desc") or ""; d = d if len(d) < 600 else d[:600] + "…"
     return txt + (f"\n\n{bq('📖 ' + h(d), True)}" if d else "")
 
-def story_kb(s, following=False, cont=None, owned=False, liked=False):
-    code = s["_id"]; bs = [x for x in s.get("buttons", []) if "f" in x and x.get("n") is not None]; rows = []
-    if bs:
-        f0, l0 = bs[0], bs[-1]
-        row = [B(f"▶️ Start {f0['t']}", f"gx:{code}:{f0['n']}-{f0.get('e') or f0['n']}", style="success")]
-        if l0 is not f0: row.append(B(f"⚡ Latest {l0['t']}", f"gx:{code}:{l0['n']}-{l0.get('e') or l0['n']}", style="primary"))
-        rows.append(row)
-        if cont: rows.append([B(f"↩️ Continue EP {cont[0]}", f"gx:{code}:{cont[0]}-{cont[1]}", style="primary")])
-        rows.append([B(f"📦 Send All ({len(bs)})", "ga:" + code, style="success"), B("🎯 Select Range", "gr:" + code, style="primary")])
-    pr = story_price(s)
-    if pr and not owned and paid_mode(): rows.append([B(f"🔓 Unlock Full Story ₹{pr:g}", "bs:" + code, style="success")])
-    rows.append([B("🔕 Unfollow" if following else "🔔 Follow", ("uf:" if following else "fo:") + code, style="danger" if following else "primary"),
-                 B("💔 Unlike" if liked else "❤️ Like", "lv:" + code), B("📱 Mini App", w=f"{C.BASE_URL}/app?s={code}", style="primary")])
-    return IK(rows)
-
-async def card_kb(s, uid, following=None):
-    """the full keyboard of a story card for this user (continue point, owned, liked)"""
+def story_kb(s, *_):
+    """only two buttons on a story card: Send All and Select Range"""
     code = s["_id"]
-    if following is None: following = await is_following(uid, code)
-    cont = None; p = await PROG.find_one({"_id": f"{uid}:{code}"})
-    if p:
-        nxt = next((x for x in s.get("buttons", []) if "f" in x and x.get("n") is not None and x["n"] > p.get("last", 0)), None)
-        if nxt: cont = (nxt["n"], nxt.get("e") or nxt["n"])
-    return story_kb(s, following, cont, await bought(uid, code), bool(await LIKES.find_one({"_id": f"{uid}:{code}"}, {"_id": 1})))
+    if not ep_info(s)[2]: return None
+    return IK([[B("📦 Send All", "ga:" + code, style="success"), B("🎯 Select Range", f"gr:{code}:new", style="primary")]])
+
+async def card_kb(s, uid=None, following=None): return story_kb(s)
+
+def rich_card(s, head=None):
+    """the story card as a Telegram Rich Message (Bot API 10.1): poster, one table row per detail, folded description"""
+    h = html.escape; a, b, n = ep_info(s)
+    out = [f'<img src="{C.BASE_URL}/photo/{s["_id"]}"/>'] if C.BASE_URL and s.get("photo", True) else []
+    if head: out.append(f"<h4>{head}</h4>")
+    out.append(f"<h2>🎧 {h(s['name'])}</h2>")
+    rows = []
+    if s.get("platform"): rows.append(("📺 Platform", h(s["platform"])))
+    if s.get("lang"): rows.append(("🌐 Language", h(s["lang"])))
+    rows.append(("📊 Status", sc("✅ Completed" if s["status"] == "completed" else "🔥 Ongoing")))
+    if n:
+        rows.append(("🎞 Episodes", f"EP {a} – EP {b}"))
+        rows.append(("📁 Files", str(n)))
+    elif s.get("total"): rows.append(("🎞 Episodes", f"{s.get('released', 0)}/{s['total']}"))
+    if s.get("new_at") and s.get("new_label") and time.time() - s["new_at"] < 3 * 86400: rows.append(("🆕 New", h(s["new_label"])))
+    pr = story_price(s)
+    if pr and paid_mode(): rows.append(("💳 Price", f"₹{pr:g} ({free_limit(s)} {sc('free')})"))
+    rows.append(("👁 Views", compact(s.get("views", 0))))
+    out.append("<table bordered striped>" + "".join(f"<tr><th align=\"left\">{sc(k)}</th><td>{v}</td></tr>" for k, v in rows) + "</table>")
+    d = s.get("desc") or ""
+    if d: out.append(f"<details><summary>📖 {sc('Story Description')}</summary>{h(d[:3000]).replace(chr(10), '<br>')}</details>")
+    return "".join(out)
+
+def _markup(kb):
+    """pyrogram keyboard -> Bot API dict"""
+    if kb is None or isinstance(kb, dict): return kb
+    rows = []
+    for row in kb.inline_keyboard:
+        out = []
+        for x in row:
+            d = {"text": x.text}
+            if x.callback_data: d["callback_data"] = x.callback_data
+            elif x.url: d["url"] = x.url
+            elif x.web_app: d["web_app"] = {"url": x.web_app.url}
+            st_ = getattr(x, "style", None)
+            name = str(getattr(st_, "name", "")).lower()
+            if name in ("primary", "success", "danger"): d["style"] = name
+            out.append(d)
+        rows.append(out)
+    return {"inline_keyboard": rows}
+
+async def send_card(chat, s, kb=None, head=None, **extra):
+    """send the rich card; if Telegram refuses it (e.g. the poster URL is unreachable) fall back to the old photo + caption"""
+    mk = _markup(kb)
+    if mk: extra["reply_markup"] = mk
+    r = await tg("sendRichMessage", chat_id=chat, rich_message={"html": rich_card(s, head)}, **extra)
+    if r.get("ok"): r["rich"] = True; return r
+    if r.get("error_code") == 429: return r
+    logging.warning("sendRichMessage failed: %s", r.get("description"))
+    return await tg("sendPhoto", chat_id=chat, photo=s["photo"], caption=((head + "\n\n") if head else "") + cap(s), parse_mode="HTML", **extra)
 
 def group_kb(s):
     b, a = links(s["_id"])
@@ -340,7 +375,7 @@ async def init():
     x = await SET.find_one({"_id": "log"}); LOG["chat"] = x and x.get("chat")
     x = await SET.find_one({"_id": "autodel"})
     CFG["autodel"] = (x.get("s") if x.get("s") is not None else x.get("h", 24) * 3600) if x else 86400   # old docs stored hours
-    for k in ("verify", "verify2", "files", "premium", "spay", "growth"):
+    for k in ("verify", "verify2", "files", "premium", "spay", "growth", "fsub"):
         x = await SET.find_one({"_id": k})
         if x: CFG[k].update(x["v"])
     await BUY.create_index("uid")
@@ -560,11 +595,13 @@ async def send_story(m, code, group=False, auto=False, user=None):
         return
     bg(_bump(code))
     u = user or m.from_user
-    fc = await FOL.count_documents({"code": code})
-    if group or not u or u.is_bot: kb = group_kb(s) if group else story_kb(s, False)
-    else: kb = await card_kb(s, u.id)
-    x = await m.reply_photo(s["photo"], caption=cap(s, fc), parse_mode=ParseMode.HTML, reply_markup=kb)
-    if auto: keep(x)                                        # no episode keyboard yet: the user opens it with "Get Episodes"
+    extra = {}
+    if group:
+        extra["reply_parameters"] = {"message_id": m.id, "allow_sending_without_reply": True}
+        if getattr(m, "message_thread_id", None) and getattr(m.chat, "is_forum", False): extra["message_thread_id"] = m.message_thread_id
+    r = await send_card(m.chat.id, s, group_kb(s) if group else story_kb(s), **extra)
+    if not r.get("ok"): logging.error("story card not sent: %s", r.get("description"))
+    elif auto: bg(_schedule(m.chat.id, r["result"]["message_id"]))
     if u and not u.is_bot:        # anonymous admins / channel posts in groups have no user to count
         bg(track(u, s, f"group {m.chat.title}" if group else "bot"))
 
@@ -584,6 +621,8 @@ def notice(s, kind):
     head = sc("🆕 New Story Added!" if kind == "new" else "🔔 New Update!")
     return f"<b>{head}</b>\n\n🎧 <b>{h(s['name'])}</b>\n\n{bq(chr(10).join(L))}" + (f"\n\n{bq('📖 ' + h(d), True)}" if d else "")
 
+def _head(kind): return sc("🆕 New Story Added!" if kind == "new" else "🔔 New Update!")
+
 def _kb(code):
     b, a = links(code)
     return {"inline_keyboard": [[{"text": sc("📱 Open in Mini App"), "style": "primary", "url": a}], [{"text": sc("🤖 Open in Bot"), "style": "success", "url": b}]]}
@@ -591,8 +630,10 @@ def _kb(code):
 async def _edit(s, p, kb):
     """Edit one old post in place. Returns 'ok', 'gone' (post deleted) or 'fail:<reason>'."""
     k = p["kind"] if len(s["buttons"]) == p["n"] else "update"
-    r = await tg("editMessageCaption", chat_id=p["c"], message_id=p["m"], caption=notice(s, k),
-                 parse_mode="HTML", reply_markup=kb)
+    if p.get("rich"):
+        r = await tg("editMessageText", chat_id=p["c"], message_id=p["m"], rich_message={"html": rich_card(s, _head(k))}, reply_markup=kb)
+    else:                                   # posts made before the rich card
+        r = await tg("editMessageCaption", chat_id=p["c"], message_id=p["m"], caption=notice(s, k), parse_mode="HTML", reply_markup=kb)
     d = str(r.get("description", "")).lower()
     if r.get("ok") or "not modified" in d:
         p["kind"], p["n"] = k, len(s["buttons"]); return "ok"
@@ -633,8 +674,8 @@ async def notify(code, kind, tgs):
             if r == "ok": return t, True, None
             if r != "gone": return t, False, r[5:]
             posts.remove(p)                                 # old post was deleted: send a fresh one
-        r = await tg("sendPhoto", chat_id=t["id"], photo=s["photo"], caption=notice(s, kind), parse_mode="HTML", reply_markup=kb)
-        if r.get("ok"): posts.append({"c": t["id"], "m": r["result"]["message_id"], "kind": kind, "n": len(s["buttons"])})
+        r = await send_card(t["id"], s, kb, head=_head(kind))
+        if r.get("ok"): posts.append({"c": t["id"], "m": r["result"]["message_id"], "kind": kind, "n": len(s["buttons"]), "rich": r.get("rich", False)})
         return t, bool(r.get("ok")), r.get("description")
     res = await asyncio.gather(*[one(t) for t in tgs])
     await S.update_one({"_id": code}, {"$set": {"notified": True, "posts": posts}})

@@ -73,11 +73,10 @@ async def api_home(r):
 async def api_story(r):
     s = await K.S.find_one_and_update({"_id": r.match_info["c"]}, {"$inc": {"views": 1}}, projection={"photo": 0})
     if not s: return J({}, status=404)
-    s["buttons"] = [{"t": b["t"], "u": b.get("u", ""), "i": i, "file": "f" in b} for i, b in enumerate(s["buttons"])]
+    s["first"], s["last"], s["count"] = K.ep_info(s); s["buttons"] = []        # read the episodes BEFORE dropping them; the Mini App shows ranges
     u = verify(r.headers.get("X-Init", ""))
     s["following"] = bool(u) and await K.is_following(u["id"], r.match_info["c"])
     s["followers"] = await K.FOL.count_documents({"code": r.match_info["c"]})
-    s["first"], s["last"], s["count"] = K.ep_info(s); s["buttons"] = []        # the Mini App shows ranges, not hundreds of buttons
     pay = s.pop("pay", None) or {}                      # payment info for the Mini App: price + whether this user already owns the story
     s["payon"] = bool(K.CFG["spay"]["on"] and pay.get("on") and pay.get("price"))
     s["price"] = pay.get("price", 0) if s["payon"] else 0
